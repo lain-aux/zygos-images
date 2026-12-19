@@ -170,9 +170,7 @@ jobs:
         run: |
           set -eux
           curl -fL -o archarm.tar.gz http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
-          mkdir -p rootfs
-          sudo tar -xzf archarm.tar.gz -C rootfs
-          ls rootfs | head
+          ls -l archarm.tar.gz
           git clone "$ZTOS" ztos
           cd ztos
           git checkout "$ZTOS_COMMIT"

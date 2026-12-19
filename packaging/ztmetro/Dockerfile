@@ -1,15 +1,17 @@
 FROM scratch
 
-# Arch Linux ARM, aarch64, laid down from the official tarball. ztOS is Arch
-# Linux ARM plus the ztMETRO shell, and its own Makefile says it builds on the
-# phone itself: aarch64 Arch Linux ARM, wlroots 0.20.
-COPY rootfs/ /
+# Arch Linux ARM, aarch64, laid down from the official tarball exactly as it is
+# published (ADD unpacks it and keeps the modes and owners pacman recorded).
+# ztOS is Arch Linux ARM plus the ztMETRO shell, and its own Makefile says it
+# builds on the phone itself: aarch64 Arch Linux ARM, wlroots 0.20.
+ADD archarm.tar.gz /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV LANG=C.UTF-8
 
+RUN echo 'Server = http://mirror.archlinuxarm.org/$arch/$repo' > /etc/pacman.d/mirrorlist
 RUN pacman-key --init && pacman-key --populate archlinuxarm
 RUN pacman -Syu --noconfirm --needed
-RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils \
+RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
       wlroots0.20 wayland wayland-protocols libxkbcommon cairo pango librsvg \
       gdk-pixbuf2 pixman libdrm mesa libpulse polkit json-c libsecret \
       fontconfig ttf-dejavu
@@ -29,4 +31,5 @@ RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
     useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd
 
 # The compiler is not part of what runs; the shell and its libraries are.
-RUN pacman -R --noconfirm gcc make pkgconf git binutils && pacman -Scc --noconfirm
+RUN pacman -R --noconfirm gcc make pkgconf git binutils || true; \
+    pacman -Scc --noconfirm
