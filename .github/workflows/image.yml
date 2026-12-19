@@ -13,6 +13,7 @@ env:
   # pShellMaterial 26.12.5.
   UPSTREAM: https://github.com/poopware-laboratories/pShellMaterial
   UPSTREAM_COMMIT: d1c5e4f081e31098d7c0b91b1e9409e0f2dd1171
+  IMAGE: pshellmaterial-zygone-alpine-aarch64.tar.xz
 
 jobs:
   image:
@@ -44,6 +45,9 @@ jobs:
           cargo build --release --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/pshell
           ls -l target/aarch64-unknown-linux-musl/release/pshell
+          # The nested backend must be in the binary that leaves this step.
+          strings -a target/aarch64-unknown-linux-musl/release/pshell | grep -q 'pshell-nested-' \
+            || { echo "built binary has no nested backend"; exit 1; }
 
       - uses: docker/setup-qemu-action@v3
 
@@ -52,15 +56,17 @@ jobs:
           set -eux
           mkdir -p out
           cp upstream/target/aarch64-unknown-linux-musl/release/pshell out/pshellmaterial
-          cp packaging/zygone/desktop packaging/zygone/desktop-offscreen out/
-          cp packaging/zygone/desktop-fix-shm out/ 2>/dev/null || true
+          cp packaging/zygone/desktop packaging/zygone/desktop-offscreen packaging/zygone/desktop-fix-shm out/
           cat > out/Dockerfile <<'EOF'
           FROM --platform=linux/arm64 alpine:3.23
           RUN apk add --no-cache openrc dbus ttf-dejavu
+          # The patched shell is copied in, never installed from a package.
           COPY pshellmaterial /usr/bin/pshellmaterial
           COPY desktop /usr/local/bin/desktop
           COPY desktop-offscreen /usr/local/bin/desktop-offscreen
-          RUN chmod 755 /usr/bin/pshellmaterial /usr/local/bin/desktop /usr/local/bin/desktop-offscreen
+          COPY desktop-fix-shm /usr/local/bin/desktop-fix-shm
+          RUN chmod 755 /usr/bin/pshellmaterial /usr/local/bin/desktop \
+                        /usr/local/bin/desktop-offscreen /usr/local/bin/desktop-fix-shm
           RUN adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd && \
               for g in video input tty; do addgroup aux $g 2>/dev/null || true; done
           EOF
@@ -69,8 +75,28 @@ jobs:
           docker export "$cid" > rootfs.tar
           docker rm "$cid"
           xz -T0 -6 rootfs.tar
-          mv rootfs.tar.xz out/pshellmaterial-zygone-alpine-aarch64.tar.xz
-          (cd out && sha256sum pshellmaterial-zygone-alpine-aarch64.tar.xz > SHA256SUMS && cat SHA256SUMS)
+          mv rootfs.tar.xz "out/$IMAGE"
+
+      # The actual fix: the image is only allowed to ship if the binary inside it
+      # is byte for byte the one built above, and it carries the nested backend.
+      - name: Prove the image carries the binary we built
+        run: |
+          set -eux
+          built=$(sha256sum upstream/target/aarch64-unknown-linux-musl/release/pshell | cut -d' ' -f1)
+          rm -rf verify && mkdir verify
+          tar -xJf "out/$IMAGE" -C verify usr/bin/pshellmaterial
+          inside=$(sha256sum verify/usr/bin/pshellmaterial | cut -d' ' -f1)
+          echo "built  $built"
+          echo "inside $inside"
+          test "$built" = "$inside" || { echo "the image does not hold the binary we built"; exit 1; }
+          strings -a verify/usr/bin/pshellmaterial | grep -q 'pshell-nested-' \
+            || { echo "the binary in the image has no nested backend"; exit 1; }
+          strings -a verify/usr/bin/pshellmaterial | grep -q 'PSHELL_KMS' \
+            || { echo "the binary in the image has no backend switch"; exit 1; }
+          ls -l verify/usr/bin/pshellmaterial
+
+      - name: Checksums
+        run: cd out && sha256sum "$IMAGE" > SHA256SUMS && cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
