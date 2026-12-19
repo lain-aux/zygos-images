@@ -184,7 +184,7 @@ jobs:
           docker buildx build --platform linux/arm64 --load \
             --build-arg "ZTOS_COMMIT=$ZTOS_COMMIT" \
             -t ztmetro-zygone -f packaging/ztmetro/Dockerfile .
-          cid=$(docker create --platform linux/arm64 ztmetro-zygone)
+          cid=$(docker create --platform linux/arm64 ztmetro-zygone /bin/true)
           docker export "$cid" > rootfs.tar
           docker rm "$cid"
           xz -T0 -6 rootfs.tar

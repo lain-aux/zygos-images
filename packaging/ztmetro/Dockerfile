@@ -33,6 +33,8 @@ RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
     echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
     useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd
 
+CMD ["/bin/sh"]
+
 # The compiler is not part of what runs; the shell and its libraries are.
 RUN pacman -R --noconfirm gcc make pkgconf git binutils || true; \
     pacman -Scc --noconfirm
