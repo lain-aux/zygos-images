@@ -1,0 +1,80 @@
+#!/bin/sh
+# desktop - start Phosh as a nested desktop on zygone's socket.
+#
+# Phosh draws through phoc, and phoc is a wlroots compositor, so with
+# WLR_BACKENDS=wayland it nests inside zygone's socket instead of taking the
+# phone's own display. This is the recipe zygone's own docs give for Phosh.
+set -u
+case "${1:-}" in
+    -h|--help)
+        echo "desktop            Phosh on zygone's socket"
+        echo "desktop --soft     the same, forcing the CPU renderer (default)"
+        echo "desktop-fix-shm    make /dev/shm a real tmpfs (as root, once)"
+        exit 0 ;;
+esac
+
+if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
+
+# wlroots puts the keyboard keymap in XDG_RUNTIME_DIR and writes 64 KiB there.
+# A directory that takes the write but fails on space is the crash path, so
+# the probe writes the real thing.
+can_host_keymap() {
+    _d=$1
+    mkdir -p -m 700 "$_d" 2>/dev/null || return 1
+    _f="$_d/.keymap-probe.$$"
+    if dd if=/dev/zero of="$_f" bs=1024 count=64 2>/dev/null; then rm -f "$_f"; return 0; fi
+    rm -f "$_f" 2>/dev/null
+    return 1
+}
+rt=
+for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp/xdg-$(id -u)" "/dev/shm/xdg-$(id -u)"; do
+    [ -n "$d" ] || continue
+    if can_host_keymap "$d"; then rt="$d"; break; fi
+done
+if [ -z "$rt" ]; then
+    echo "desktop: no directory here can hold a 64 KiB file, so the desktop cannot start." >&2
+    echo "desktop: that is the disk being full. Free some space:  df -h /tmp" >&2
+    exit 1
+fi
+export XDG_RUNTIME_DIR="$rt"
+
+if [ ! -d /dev/shm ]; then mkdir -p /dev/shm 2>/dev/null && chmod 1777 /dev/shm 2>/dev/null; fi
+if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
+    echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
+    echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
+    exit 1
+fi
+rm -f /dev/shm/.shm-probe.$$ 2>/dev/null
+
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "desktop: no WAYLAND_DISPLAY. On the phone:  zygone start -n NAME" >&2
+    exit 1
+fi
+case "$WAYLAND_DISPLAY" in
+    /*) sock="$WAYLAND_DISPLAY" ;;
+    *)  sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
+if [ ! -S "$sock" ]; then
+    echo "desktop: no socket at $sock - zygone is not running for this container." >&2
+    echo "desktop: on the phone:  zygone stop; zygone start -n NAME" >&2
+    exit 1
+fi
+
+# Phosh expects a session bus, and it looks for elogind and UPower to talk to
+# about the battery and the backlight. In a container nothing starts them, so
+# start what is there and carry on if it is not: Phosh runs without them, it
+# just has no battery and no brightness control.
+if [ -z "$(pgrep -x elogind 2>/dev/null)" ] && command -v elogind >/dev/null 2>&1; then
+    elogind >/dev/null 2>&1 &
+fi
+if [ -z "$(pgrep -x upowerd 2>/dev/null)" ] && command -v upower >/dev/null 2>&1; then
+    upower --daemon >/dev/null 2>&1 &
+fi
+
+# No GPU inside the container: zygone hands over a socket, not a render node.
+export WLR_BACKENDS=wayland
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
+
+echo "desktop: Phosh on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
+exec dbus-run-session -- phoc -S -E start-phosh

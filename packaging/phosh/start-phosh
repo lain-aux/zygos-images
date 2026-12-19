@@ -1,0 +1,11 @@
+#!/bin/sh
+# start-phosh - the session phoc runs: the on-screen keyboard, then Phosh.
+set -u
+if command -v squeekboard >/dev/null 2>&1; then
+    squeekboard >/dev/null 2>&1 &
+fi
+for p in /usr/libexec/phosh /usr/bin/phosh; do
+    [ -x "$p" ] && exec "$p" --unlocked
+done
+echo "start-phosh: no phosh binary in this image" >&2
+exit 1

@@ -1,4 +1,4 @@
-name: Build the Droidspaces image
+name: Build the Droidspaces images
 
 on:
   push:
@@ -13,10 +13,16 @@ env:
   # pShellMaterial 26.12.5.
   UPSTREAM: https://github.com/poopware-laboratories/pShellMaterial
   UPSTREAM_COMMIT: d1c5e4f081e31098d7c0b91b1e9409e0f2dd1171
-  IMAGE: pshellmaterial-zygone-alpine-aarch64.tar.xz
+  # ztOS, pinned: the commit the ztMETRO shell is built from.
+  ZTOS: https://github.com/Zerone-Laboratories/ztOS
+  ZTOS_COMMIT: e94fc454ee854ad075e41377b5619794da78918b
+  IMAGE_PSHELL: pshellmaterial-zygone-alpine-aarch64.tar.xz
+  IMAGE_PHOSH: phosh-zygone-alpine-aarch64.tar.xz
+  IMAGE_ZTMETRO: ztmetro-zygone-archarm-aarch64.tar.xz
 
 jobs:
-  image:
+  # pShellMaterial, the alpha image: the shell plus the nested backend patch.
+  pshellmaterial:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -75,7 +81,7 @@ jobs:
           docker export "$cid" > rootfs.tar
           docker rm "$cid"
           xz -T0 -6 rootfs.tar
-          mv rootfs.tar.xz "out/$IMAGE"
+          mv rootfs.tar.xz "out/$IMAGE_PSHELL"
 
       # The actual fix: the image is only allowed to ship if the binary inside it
       # is byte for byte the one built above, and it carries the nested backend.
@@ -84,7 +90,7 @@ jobs:
           set -eux
           built=$(sha256sum upstream/target/aarch64-unknown-linux-musl/release/pshell | cut -d' ' -f1)
           rm -rf verify && mkdir verify
-          tar -xJf "out/$IMAGE" -C verify usr/bin/pshellmaterial
+          tar -xJf "out/$IMAGE_PSHELL" -C verify usr/bin/pshellmaterial
           inside=$(sha256sum verify/usr/bin/pshellmaterial | cut -d' ' -f1)
           echo "built  $built"
           echo "inside $inside"
@@ -95,19 +101,136 @@ jobs:
             || { echo "the binary in the image has no backend switch"; exit 1; }
           ls -l verify/usr/bin/pshellmaterial
 
-      - name: Checksums
-        run: cd out && sha256sum "$IMAGE" > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-pshellmaterial
+          path: out/${{ env.IMAGE_PSHELL }}
+
+  # Phosh: Alpine 3.25 + Phosh 0.59 + phoc, the stack Nura 26.12 is made of.
+  phosh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Pack the rootfs
+        run: |
+          set -eux
+          mkdir -p out
+          docker buildx build --platform linux/arm64 --load \
+            -t phosh-zygone -f packaging/phosh/Dockerfile .
+          cid=$(docker create --platform linux/arm64 phosh-zygone)
+          docker export "$cid" > rootfs.tar
+          docker rm "$cid"
+          xz -T0 -6 rootfs.tar
+          mv rootfs.tar.xz "out/$IMAGE_PHOSH"
+          ls -l out
+
+      # Same rule as the other two: nothing ships unless the packed rootfs holds
+      # what the build put in it, byte for byte.
+      - name: Prove the image carries what we built
+        run: |
+          set -eux
+          rm -rf verify && mkdir verify
+          tar -xJf "out/$IMAGE_PHOSH" -C verify \
+            usr/local/share/phosh.sha256 usr/local/bin/desktop usr/local/bin/start-phosh \
+            etc/image-packages.txt
+          for f in $(awk '{print $2}' verify/usr/local/share/phosh.sha256); do
+            tar -xJf "out/$IMAGE_PHOSH" -C verify "$f"
+          done
+          ( cd verify && sha256sum -c usr/local/share/phosh.sha256 )
+          for f in desktop start-phosh; do
+            test "$(sha256sum "packaging/phosh/$f" | cut -d' ' -f1)" = \
+                 "$(sha256sum "verify/usr/local/bin/$f" | cut -d' ' -f1)" \
+              || { echo "the image does not hold the $f we wrote"; exit 1; }
+          done
+          grep -q '^phosh-0\.59' verify/etc/image-packages.txt \
+            || { echo "the image has no Phosh 0.59"; exit 1; }
+          grep -q '^phoc-' verify/etc/image-packages.txt \
+            || { echo "the image has no phoc"; exit 1; }
+          grep -q '^squeekboard-' verify/etc/image-packages.txt \
+            || { echo "the image has no on-screen keyboard"; exit 1; }
+          # aarch64, not whatever the runner happens to be
+          od -An -tx1 -j18 -N2 verify/usr/bin/phoc | tr -d ' \n' | grep -qx 'b700' \
+            || { echo "phoc in the image is not aarch64"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: droidspaces-image
-          path: |
-            out/pshellmaterial-zygone-alpine-aarch64.tar.xz
-            out/SHA256SUMS
+          name: image-phosh
+          path: out/${{ env.IMAGE_PHOSH }}
 
+  # ztOS's shell, ztMETRO, built from source on aarch64 Arch Linux ARM.
+  ztmetro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Fetch Arch Linux ARM and ztOS
+        run: |
+          set -eux
+          curl -fL -o archarm.tar.gz http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+          mkdir -p rootfs
+          sudo tar -xzf archarm.tar.gz -C rootfs
+          ls rootfs | head
+          git clone "$ZTOS" ztos
+          cd ztos
+          git checkout "$ZTOS_COMMIT"
+          git log --oneline -1
+          ls ztmetro | head
+
+      - name: Build ztMETRO and pack the rootfs
+        run: |
+          set -eux
+          mkdir -p out
+          docker buildx build --platform linux/arm64 --load \
+            --build-arg "ZTOS_COMMIT=$ZTOS_COMMIT" \
+            -t ztmetro-zygone -f packaging/ztmetro/Dockerfile .
+          cid=$(docker create --platform linux/arm64 ztmetro-zygone)
+          docker export "$cid" > rootfs.tar
+          docker rm "$cid"
+          xz -T0 -6 rootfs.tar
+          mv rootfs.tar.xz "out/$IMAGE_ZTMETRO"
+          ls -l out
+
+      - name: Prove the image carries the shell we built
+        run: |
+          set -eux
+          rm -rf verify && mkdir verify
+          tar -xJf "out/$IMAGE_ZTMETRO" -C verify \
+            usr/local/share/ztmetro.sha256 usr/local/bin/desktop usr/local/bin/ztmetro \
+            etc/ztos-commit
+          ( cd verify && sha256sum -c usr/local/share/ztmetro.sha256 )
+          test "$(cat verify/etc/ztos-commit)" = "$ZTOS_COMMIT" \
+            || { echo "the image is not the ztOS commit we built"; exit 1; }
+          test "$(sha256sum packaging/ztmetro/desktop | cut -d' ' -f1)" = \
+               "$(sha256sum verify/usr/local/bin/desktop | cut -d' ' -f1)" \
+            || { echo "the image does not hold the launcher we wrote"; exit 1; }
+          strings -a verify/usr/local/bin/ztmetro | grep -q 'ztmetro.version' \
+            || { echo "the shell in the image is not ztMETRO"; exit 1; }
+          od -An -tx1 -j18 -N2 verify/usr/local/bin/ztmetro | tr -d ' \n' | grep -qx 'b700' \
+            || { echo "the shell in the image is not aarch64"; exit 1; }
+          ls -l verify/usr/local/bin/ztmetro
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-ztmetro
+          path: out/${{ env.IMAGE_ZTMETRO }}
+
+  release:
+    needs: [pshellmaterial, phosh, ztmetro]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: assets
+      - name: Checksums
+        run: cd assets && ls -l && sha256sum *.tar.xz > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
-            out/pshellmaterial-zygone-alpine-aarch64.tar.xz
-            out/SHA256SUMS
+            assets/*.tar.xz
+            assets/SHA256SUMS

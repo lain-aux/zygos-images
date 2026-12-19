@@ -1,0 +1,79 @@
+#!/bin/sh
+# desktop - start the ztMETRO shell as a nested session on zygone's socket.
+#
+# ztMETRO is ztOS's shell: a wlroots compositor, so with WLR_BACKENDS=wayland
+# it nests inside zygone's socket instead of taking the phone's own display.
+set -u
+case "${1:-}" in
+    -h|--help)
+        echo "desktop            the ztMETRO shell on zygone's socket"
+        echo "desktop --gl       let Mesa try the GPU (default is the CPU renderer)"
+        echo "desktop-fix-shm    make /dev/shm a real tmpfs (as root, once)"
+        exit 0 ;;
+    --gl) ZTMETRO_GL=1 ;;
+esac
+
+if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
+
+can_host_keymap() {
+    _d=$1
+    mkdir -p -m 700 "$_d" 2>/dev/null || return 1
+    _f="$_d/.keymap-probe.$$"
+    if dd if=/dev/zero of="$_f" bs=1024 count=64 2>/dev/null; then rm -f "$_f"; return 0; fi
+    rm -f "$_f" 2>/dev/null
+    return 1
+}
+rt=
+for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp/xdg-$(id -u)" "/dev/shm/xdg-$(id -u)"; do
+    [ -n "$d" ] || continue
+    if can_host_keymap "$d"; then rt="$d"; break; fi
+done
+if [ -z "$rt" ]; then
+    echo "desktop: no directory here can hold a 64 KiB file, so the desktop cannot start." >&2
+    echo "desktop: that is the disk being full. Free some space:  df -h /tmp" >&2
+    exit 1
+fi
+export XDG_RUNTIME_DIR="$rt"
+
+if [ ! -d /dev/shm ]; then mkdir -p /dev/shm 2>/dev/null && chmod 1777 /dev/shm 2>/dev/null; fi
+if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
+    echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
+    echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
+    exit 1
+fi
+rm -f /dev/shm/.shm-probe.$$ 2>/dev/null
+
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "desktop: no WAYLAND_DISPLAY. On the phone:  zygone start -n NAME" >&2
+    exit 1
+fi
+case "$WAYLAND_DISPLAY" in
+    /*) sock="$WAYLAND_DISPLAY" ;;
+    *)  sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
+if [ ! -S "$sock" ]; then
+    echo "desktop: no socket at $sock - zygone is not running for this container." >&2
+    echo "desktop: on the phone:  zygone stop; zygone start -n NAME" >&2
+    exit 1
+fi
+
+# zygone hands over a socket, not a render node, so the default is the CPU
+# renderer; ztMETRO's own drawing goes through Mesa, which falls back to
+# llvmpipe here. --gl keeps Mesa on its default instead.
+if [ "${ZTMETRO_GL:-0}" = 1 ]; then
+    unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+else
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+fi
+export WLR_BACKENDS=wayland
+export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
+export XDG_CURRENT_DESKTOP=ztOS
+export XDG_SESSION_TYPE=wayland
+
+# ztMETRO writes its version and its settings under the user's home; make sure
+# both exist so a fresh container does not start with a failed write.
+mkdir -p "$HOME/.config/ztmetro" 2>/dev/null || true
+
+echo "desktop: ztMETRO on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
+exec /usr/local/bin/ztmetro
