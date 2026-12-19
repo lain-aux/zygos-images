@@ -1,0 +1,14 @@
+#!/bin/sh
+# Make /dev/shm a real tmpfs, mounted 1777. Run as root. Safe to repeat.
+if mountpoint -q /dev/shm 2>/dev/null; then
+    chmod 1777 /dev/shm 2>/dev/null
+    echo "/dev/shm is already a mount; mode set to 1777"
+    exit 0
+fi
+mkdir -p /dev/shm
+if mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm 2>/dev/null; then
+    echo "/dev/shm mounted as tmpfs, mode 1777"
+else
+    chmod 1777 /dev/shm 2>/dev/null
+    echo "/dev/shm could not be mounted; it is a plain directory with mode 1777"
+fi

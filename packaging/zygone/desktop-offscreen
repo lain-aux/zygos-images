@@ -1,0 +1,8 @@
+#!/bin/sh
+# desktop-offscreen - the same shell with no screen at all, saved as a picture.
+set -u
+out="${1:-/root/pshell.png}"
+export XDG_RUNTIME_DIR=/tmp/xdg-off-$$ PSHELL_STILL=1
+mkdir -m700 -p "$XDG_RUNTIME_DIR"
+unset WAYLAND_DISPLAY
+exec /usr/bin/pshellmaterial --size 1080x2340 --picture "$out"

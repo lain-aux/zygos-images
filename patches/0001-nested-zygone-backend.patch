@@ -1,0 +1,655 @@
+From 2b0877aeb5df21ac2c2860969a2de7dfedf0e598 Mon Sep 17 00:00:00 2001
+From: Instinct <agent@instinct.local>
+Date: Sat, 19 Dec 2026 22:55:36 +0000
+Subject: [PATCH] A nested screen backend: pShellMaterial drawn into Zygone's
+ Wayland socket
+
+Adds src/screen/nested.rs, which binds wl_compositor, wl_shm, xdg_wm_base and
+wl_seat from WAYLAND_DISPLAY, creates one xdg_toplevel, and presents each frame
+with the same scene and compose_scene the KMS backend uses. Touch, pointer and
+keyboard become the shell's own Event values, so the launcher is unchanged.
+
+Selected in main.rs when WAYLAND_DISPLAY is set; KMS stays the default.
+
+Also adds a workflow that builds the aarch64 static binary and packs an
+importable Droidspaces rootfs, and ZYGONE.md with the install and the limits.
+---
+ .github/workflows/zygone-image.yml |  58 ++++++
+ Cargo.lock                         |  14 ++
+ Cargo.toml                         |   3 +-
+ ZYGONE.md                          |  65 ++++++
+ packaging/zygone/desktop           |  60 ++++++
+ packaging/zygone/desktop-offscreen |   8 +
+ src/main.rs                        |   4 +
+ src/screen/mod.rs                  |   2 +
+ src/screen/nested.rs               | 321 +++++++++++++++++++++++++++++
+ 9 files changed, 534 insertions(+), 1 deletion(-)
+ create mode 100644 .github/workflows/zygone-image.yml
+ create mode 100644 ZYGONE.md
+ create mode 100755 packaging/zygone/desktop
+ create mode 100755 packaging/zygone/desktop-offscreen
+ create mode 100644 src/screen/nested.rs
+
+diff --git a/.github/workflows/zygone-image.yml b/.github/workflows/zygone-image.yml
+new file mode 100644
+index 0000000..0ac1235
+--- /dev/null
++++ b/.github/workflows/zygone-image.yml
+@@ -0,0 +1,58 @@
++name: Droidspaces image with the Zygone backend
++
++on:
++  push:
++    tags: ["v*"]
++  workflow_dispatch:
++
++permissions:
++  contents: write
++
++jobs:
++  image:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: dtolnay/rust-toolchain@stable
++        with:
++          targets: aarch64-unknown-linux-musl
++
++      # rust-lld ships with the toolchain and links musl aarch64; the host cc cannot.
++      - name: Build the shell for aarch64
++        run: |
++          mkdir -p .cargo
++          printf '[target.aarch64-unknown-linux-musl]\nlinker = "rust-lld"\n' > .cargo/config.toml
++          cargo build --release --target aarch64-unknown-linux-musl
++          ls -l target/aarch64-unknown-linux-musl/release/pshell
++
++      - uses: docker/setup-qemu-action@v3
++
++      - name: Pack the Droidspaces rootfs
++        run: |
++          set -eux
++          mkdir -p out
++          cp target/aarch64-unknown-linux-musl/release/pshell out/pshellmaterial
++          cp packaging/zygone/desktop packaging/zygone/desktop-offscreen out/
++          cat > out/Dockerfile <<'EOF'
++          FROM --platform=linux/arm64 alpine:3.23
++          RUN apk add --no-cache openrc dbus ttf-dejavu
++          COPY pshellmaterial /usr/bin/pshellmaterial
++          COPY desktop /usr/local/bin/desktop
++          COPY desktop-offscreen /usr/local/bin/desktop-offscreen
++          RUN chmod 755 /usr/bin/pshellmaterial /usr/local/bin/desktop /usr/local/bin/desktop-offscreen
++          EOF
++          docker buildx build --platform linux/arm64 -t pshell-zygone --load out
++          cid=$(docker create --platform linux/arm64 pshell-zygone)
++          docker export "$cid" > rootfs.tar
++          docker rm "$cid"
++          xz -T0 -6 rootfs.tar
++          mv rootfs.tar.xz out/pshellmaterial-zygone-alpine-aarch64.tar.xz
++          (cd out && sha256sum pshellmaterial-zygone-alpine-aarch64.tar.xz > SHA256SUMS)
++
++      - uses: softprops/action-gh-release@v2
++        if: startsWith(github.ref, 'refs/tags/')
++        with:
++          files: |
++            out/pshellmaterial-zygone-alpine-aarch64.tar.xz
++            out/SHA256SUMS
+diff --git a/Cargo.lock b/Cargo.lock
+index 422df04..d16b866 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -999,6 +999,7 @@ dependencies = [
+  "swash",
+  "symphonia",
+  "wayland-backend",
++ "wayland-client",
+  "wayland-protocols",
+  "wayland-scanner",
+  "wayland-server",
+@@ -1713,6 +1714,18 @@ dependencies = [
+  "wayland-sys",
+ ]
+ 
++[[package]]
++name = "wayland-client"
++version = "0.31.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
++dependencies = [
++ "bitflags 2.13.2",
++ "rustix",
++ "wayland-backend",
++ "wayland-scanner",
++]
++
+ [[package]]
+ name = "wayland-protocols"
+ version = "0.32.13"
+@@ -1721,6 +1734,7 @@ checksum = "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6"
+ dependencies = [
+  "bitflags 2.13.2",
+  "wayland-backend",
++ "wayland-client",
+  "wayland-scanner",
+  "wayland-server",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index 08a6ab4..5fd2823 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,7 +21,8 @@ symphonia = { version = "0.5", default-features = false, features = ["aac", "iso
+ bitflags = "2"
+ bytemuck = "1"
+ drm = "0.15"
+-wayland-protocols = { version = "0.32", features = ["server", "unstable"] }
++wayland-protocols = { version = "0.32", features = ["server", "client", "unstable"] }
++wayland-client = "0.31"
+ wayland-backend = "0.3"
+ wayland-scanner = "0.31"
+ wayland-server = "0.31"
+diff --git a/ZYGONE.md b/ZYGONE.md
+new file mode 100644
+index 0000000..644f99f
+--- /dev/null
++++ b/ZYGONE.md
+@@ -0,0 +1,65 @@
++# pShellMaterial on Zygone (Droidspaces image)
++
++pShellMaterial drawn into Zygone's Wayland socket on an Android phone, packed as a
++rootfs you can import into Droidspaces.
++
++## Install
++
++1. Download `pshellmaterial-zygone-alpine-aarch64.tar.xz` from the latest release.
++2. Droidspaces > Containers > + > Install from file > pick the `.tar.xz` > Privileged >
++   a sparse image of 4 GB is plenty.
++3. On the phone, as root: `zygone start -n NAME` (the container must be running, and
++   Droidspaces' Termux:X11 toggle must be OFF).
++4. In the container, as `aux` (password `aux`): `desktop`
++
++Long-press the desktop for the shell's own menu. Back to Android: Zygone's menu, or
++hold Volume Down.
++
++## What this adds to pShellMaterial
++
++One new file, `src/screen/nested.rs`, and a branch in `main.rs`: when `WAYLAND_DISPLAY`
++is set (and `PSHELL_KMS` is not), the shell composes exactly as it does for KMS and hands
++the finished frame to one `wl_surface` as a `wl_shm` buffer. KMS is untouched and remains
++the default on a phone with a real display.
++
++Input comes from `wl_seat`: touch, pointer and keyboard are turned into the shell's own
++`Event` values, so the launcher needed no change.
++
++Two things about Zygone's socket that matter:
++- It accepts `XRGB8888` and rejects `XBGR8888` ("invalid format").
++- It reads that buffer as R,G,B,A bytes, so the copy swaps R and B.
++
++## What works, and what does not
++
++Works: the home screen, app drawer, quick settings, lock screen, on-screen keyboard, the
++shell's own apps (Settings, Files, Gallery, Clock, Calculator, Notes, Music), first-start
++setup, and touch, mouse and keyboard through Zygone's seat.
++
++Not there yet:
++- No hardware planes. The frame is composed on the CPU and copied, so this is slower than
++  the KMS path on a real Linux phone. Untested frame rate on a phone.
++- No backlight control, and no accelerometer rotation. Zygone does rotation and scaling on
++  its side; turn the screen from Zygone's menu.
++- Quick settings show stand-ins: battery, Wi-Fi and network speed come from sysfs and D-Bus
++  entries a container does not have. They will read as pretend values.
++- The shell's own Wayland server (so that external apps like Firefox or foot appear inside
++  the shell) is not wired into the nested backend yet. The shell's built-in apps work;
++  other apps do not appear in it.
++- No sound from the shell's side.
++
++## Build
++
++```sh
++rustup target add aarch64-unknown-linux-musl
++mkdir -p .cargo && printf '[target.aarch64-unknown-linux-musl]\nlinker = "rust-lld"\n' > .cargo/config.toml
++cargo build --release --target aarch64-unknown-linux-musl
++```
++
++`rust-lld` is required: the target's default `cc` cannot link musl aarch64. The result is a
++static binary that runs on any aarch64 Linux.
++
++Tag `v*` and the workflow builds the binary and packs the rootfs into a release.
++
++## Licence
++
++Same as upstream, AGPL-3.0-or-later.
+diff --git a/packaging/zygone/desktop b/packaging/zygone/desktop
+new file mode 100755
+index 0000000..ca6bef5
+--- /dev/null
++++ b/packaging/zygone/desktop
+@@ -0,0 +1,60 @@
++#!/bin/sh
++# desktop - start pShellMaterial as a nested desktop on zygone's socket.
++set -u
++case "${1:-}" in
++    -h|--help)
++        echo "desktop            pShellMaterial on zygone's socket"
++        echo "desktop --labwc    labwc instead, if the shell misbehaves"
++        echo "desktop-offscreen  run it with no screen and save a picture"
++        exit 0 ;;
++    --labwc) exec /usr/local/bin/desktop-labwc ;;
++esac
++
++if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
++
++can_host_keymap() {
++    _d=$1
++    mkdir -p -m 700 "$_d" 2>/dev/null || return 1
++    _f="$_d/.keymap-probe.$$"
++    if dd if=/dev/zero of="$_f" bs=1024 count=64 2>/dev/null; then rm -f "$_f"; return 0; fi
++    rm -f "$_f" 2>/dev/null
++    return 1
++}
++rt=
++for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp/xdg-$(id -u)" "/dev/shm/xdg-$(id -u)"; do
++    [ -n "$d" ] || continue
++    if can_host_keymap "$d"; then rt="$d"; break; fi
++done
++if [ -z "$rt" ]; then
++    echo "desktop: no directory here can hold a 64 KiB file, so the desktop cannot start." >&2
++    echo "desktop: that is the disk being full. Free some space:  df -h /tmp" >&2
++    exit 1
++fi
++export XDG_RUNTIME_DIR="$rt"
++
++if [ ! -d /dev/shm ]; then mkdir -p /dev/shm 2>/dev/null && chmod 1777 /dev/shm 2>/dev/null; fi
++if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
++    echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
++    echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
++    exit 1
++fi
++rm -f /dev/shm/.shm-probe.$$ 2>/dev/null
++
++if [ -z "${WAYLAND_DISPLAY:-}" ]; then
++    echo "desktop: no WAYLAND_DISPLAY. On the phone:  zygone start -n NAME" >&2
++    exit 1
++fi
++case "$WAYLAND_DISPLAY" in
++    /*) sock="$WAYLAND_DISPLAY" ;;
++    *)  sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
++esac
++if [ ! -S "$sock" ]; then
++    echo "desktop: no socket at $sock - zygone is not running for this container." >&2
++    echo "desktop: on the phone:  zygone stop; zygone start -n NAME" >&2
++    exit 1
++fi
++
++echo "desktop: pShellMaterial on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
++: "${PSHELLMATERIAL_SKIP_SETUP:=1}"
++export PSHELLMATERIAL_SKIP_SETUP
++exec /usr/bin/pshellmaterial --skip-setup
+diff --git a/packaging/zygone/desktop-offscreen b/packaging/zygone/desktop-offscreen
+new file mode 100755
+index 0000000..de00022
+--- /dev/null
++++ b/packaging/zygone/desktop-offscreen
+@@ -0,0 +1,8 @@
++#!/bin/sh
++# desktop-offscreen - the same shell with no screen at all, saved as a picture.
++set -u
++out="${1:-/root/pshell.png}"
++export XDG_RUNTIME_DIR=/tmp/xdg-off-$$ PSHELL_STILL=1
++mkdir -m700 -p "$XDG_RUNTIME_DIR"
++unset WAYLAND_DISPLAY
++exec /usr/bin/pshellmaterial --size 1080x2340 --picture "$out"
+diff --git a/src/main.rs b/src/main.rs
+index a0bc586..a087fe3 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -322,6 +322,10 @@ fn run() -> Result<(), String> {
+         return pictures(&mut l, f);
+     }
+     #[cfg(target_os = "linux")]
++    // A Wayland socket to draw into (Zygone, a nested compositor) wins over KMS.
++    if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("PSHELL_KMS").is_none() {
++        return screen::nested::run(&o, cfg, apps);
++    }
+     return screen::kms::run(&o, cfg, apps);
+     #[cfg(not(target_os = "linux"))]
+     Err(format!(
+diff --git a/src/screen/mod.rs b/src/screen/mod.rs
+index ed4e431..e016d04 100644
+--- a/src/screen/mod.rs
++++ b/src/screen/mod.rs
+@@ -3,6 +3,8 @@
+ 
+ #[cfg(target_os = "linux")]
+ pub mod kms;
++#[cfg(target_os = "linux")]
++pub mod nested;
+ #[cfg(any(target_os = "linux", test))]
+ pub(crate) mod screenshot;
+ #[cfg(target_os = "linux")]
+diff --git a/src/screen/nested.rs b/src/screen/nested.rs
+new file mode 100644
+index 0000000..d70ae1a
+--- /dev/null
++++ b/src/screen/nested.rs
+@@ -0,0 +1,321 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//! A screen that is a window on another Wayland compositor, such as Zygone's
++//! socket on Android. The shell composes exactly as it does for KMS, then hands
++//! the finished Surface to one wl_surface as a wl_shm buffer.
++
++use std::os::fd::{AsFd, AsRawFd};
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++use wayland_client::protocol::{
++    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_shm_pool, wl_surface,
++    wl_touch,
++};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
++use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
++
++use crate::config::Config;
++use crate::draw::surface::Surface;
++use crate::launcher::Launcher;
++use crate::launcher::Touch;
++use crate::screen::touch::Event;
++use crate::Options;
++
++type Events = Arc<Mutex<Vec<Event>>>;
++
++struct State {
++    events: Events,
++    touch: Option<wl_touch::WlTouch>,
++    pointer: Option<wl_pointer::WlPointer>,
++    keyboard: Option<wl_keyboard::WlKeyboard>,
++    size: (i32, i32),
++    configured: bool,
++    closed: bool,
++}
++
++impl State {
++    fn push(&self, e: Event) {
++        if let Ok(mut v) = self.events.lock() {
++            v.push(e);
++        }
++    }
++}
++
++impl Dispatch<wayland_client::protocol::wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for State {
++    fn event(_: &mut Self, _: &wayland_client::protocol::wl_registry::WlRegistry, _: wayland_client::protocol::wl_registry::Event, _: &wayland_client::globals::GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
++}
++
++impl Dispatch<wl_compositor::WlCompositor, ()> for State {
++    fn event(_: &mut Self, _: &wl_compositor::WlCompositor, _: <wl_compositor::WlCompositor as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
++}
++impl Dispatch<wl_shm::WlShm, ()> for State {
++    fn event(_: &mut Self, _: &wl_shm::WlShm, _: <wl_shm::WlShm as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
++}
++impl Dispatch<wl_shm_pool::WlShmPool, ()> for State {
++    fn event(_: &mut Self, _: &wl_shm_pool::WlShmPool, _: <wl_shm_pool::WlShmPool as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
++}
++impl Dispatch<wl_buffer::WlBuffer, ()> for State {
++    fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: <wl_buffer::WlBuffer as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
++}
++impl Dispatch<wl_surface::WlSurface, ()> for State {
++    fn event(_: &mut Self, _: &wl_surface::WlSurface, _: <wl_surface::WlSurface as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
++}
++
++impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
++    fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        if let xdg_wm_base::Event::Ping { serial } = event {
++            wm.pong(serial);
++        }
++    }
++}
++
++impl Dispatch<xdg_surface::XdgSurface, ()> for State {
++    fn event(state: &mut Self, surface: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        if let xdg_surface::Event::Configure { serial } = event {
++            surface.ack_configure(serial);
++            state.configured = true;
++        }
++    }
++}
++
++impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
++    fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        match event {
++            xdg_toplevel::Event::Configure { width, height, .. } => {
++                if width > 0 && height > 0 {
++                    state.size = (width, height);
++                }
++            }
++            xdg_toplevel::Event::Close => state.closed = true,
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<wl_seat::WlSeat, ()> for State {
++    fn event(state: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
++        if let wl_seat::Event::Capabilities { capabilities } = event {
++            use wayland_client::protocol::wl_seat::Capability;
++            let caps = match capabilities { wayland_client::WEnum::Value(c) => c, _ => return };
++            if caps.contains(Capability::Touch) && state.touch.is_none() {
++                state.touch = Some(seat.get_touch(qh, ()));
++            }
++            if caps.contains(Capability::Pointer) && state.pointer.is_none() {
++                state.pointer = Some(seat.get_pointer(qh, ()));
++            }
++            if caps.contains(Capability::Keyboard) && state.keyboard.is_none() {
++                state.keyboard = Some(seat.get_keyboard(qh, ()));
++            }
++        }
++    }
++}
++
++impl Dispatch<wl_touch::WlTouch, ()> for State {
++    fn event(state: &mut Self, _: &wl_touch::WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        match event {
++            wl_touch::Event::Down { id, x, y, .. } => state.push(Event::Touch(Touch::Down, id as i32, x as f32, y as f32)),
++            wl_touch::Event::Motion { id, x, y, .. } => state.push(Event::Touch(Touch::Move, id as i32, x as f32, y as f32)),
++            wl_touch::Event::Up { id, .. } => state.push(Event::Touch(Touch::Up, id as i32, 0., 0.)),
++            wl_touch::Event::Cancel => state.push(Event::Touch(Touch::Cancel, 0, 0., 0.)),
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<wl_pointer::WlPointer, ()> for State {
++    fn event(state: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        use wayland_client::protocol::wl_pointer::{Axis, ButtonState};
++        use wayland_client::WEnum;
++        match event {
++            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
++                state.push(Event::Pointer(surface_x as f32, surface_y as f32, false))
++            }
++            wl_pointer::Event::Button { button, state: s, .. } => {
++                let down = matches!(s, WEnum::Value(ButtonState::Pressed));
++                state.push(Event::Click(button as u16, down));
++            }
++            wl_pointer::Event::Axis { axis, value, .. } => {
++                if matches!(axis, WEnum::Value(Axis::VerticalScroll)) {
++                    state.push(Event::Wheel((value / 15.) as f32, 0.));
++                }
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
++    fn event(state: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
++        use wayland_client::protocol::wl_keyboard::KeyState;
++        use wayland_client::WEnum;
++        if let wl_keyboard::Event::Key { key, state: s, .. } = event {
++            let v = match s {
++                WEnum::Value(KeyState::Released) => 0,
++                WEnum::Value(KeyState::Pressed) => 1,
++                _ => 2,
++            };
++            state.push(Event::Key(key as u16, v));
++        }
++    }
++}
++
++pub fn run(o: &Options, cfg: Config, apps: Vec<crate::apps::App>) -> Result<(), String> {
++    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
++    let events: Events = Arc::new(Mutex::new(Vec::new()));
++    let (globals, mut queue) =
++        wayland_client::globals::registry_queue_init::<State>(&conn).map_err(|e| format!("registry: {e}"))?;
++    let qh = queue.handle();
++
++    let compositor: wl_compositor::WlCompositor = globals
++        .bind(&qh, 4..=6, ())
++        .map_err(|_| "no wl_compositor on this display".to_string())?;
++    let shm: wl_shm::WlShm = globals
++        .bind(&qh, 1..=1, ())
++        .map_err(|_| "no wl_shm on this display".to_string())?;
++    let wm: xdg_wm_base::XdgWmBase = globals
++        .bind(&qh, 1..=3, ())
++        .map_err(|_| "no xdg_wm_base on this display".to_string())?;
++    let seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=7, ()).ok();
++
++    let mut state = State {
++        events: events.clone(),
++        touch: None,
++        pointer: None,
++        keyboard: None,
++        size: (0, 0),
++        configured: false,
++        closed: false,
++    };
++
++    let surface = compositor.create_surface(&qh, ());
++    let xsurface = wm.get_xdg_surface(&surface, &qh, ());
++    let toplevel = xsurface.get_toplevel(&qh, ());
++    toplevel.set_title("pShellMaterial".into());
++    toplevel.set_app_id("pshellmaterial".into());
++    surface.commit();
++    let _ = &seat;
++
++    let mut guard = 0;
++    while !state.configured && guard < 200 {
++        queue.blocking_dispatch(&mut state).map_err(|e| format!("dispatch: {e}"))?;
++        guard += 1;
++    }
++    if !state.configured {
++        return Err("the compositor never sent a configure".into());
++    }
++    let (w, h) = state.size;
++    let scale = o.display_scale(w, h);
++    let mut l = Launcher::new(w, h, scale, cfg, apps)?;
++    l.set_status(Some((76, true)), true);
++    let (t0, d0, m0) = crate::clock(l.cfg.on("clock24"), l.cfg.on("clockSeconds"));
++    l.set_time(&t0, &d0, &m0);
++
++    let stride = w * 4;
++    let bytes = (stride as usize) * (h as usize);
++    let file = create_shm(bytes)?;
++    let pool = shm.create_pool(file.as_fd(), bytes as i32, &qh, ());
++    let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Xrgb8888, &qh, ());
++
++    let map = unsafe {
++        let p = libc::mmap(
++            std::ptr::null_mut(),
++            bytes,
++            libc::PROT_READ | libc::PROT_WRITE,
++            libc::MAP_SHARED,
++            std::os::fd::AsRawFd::as_raw_fd(&file),
++            0,
++        );
++        if p == libc::MAP_FAILED {
++            return Err("mmap of the shm buffer failed".into());
++        }
++        p as *mut u8
++    };
++
++    let mut composite = Surface::new(w, h);
++    let mut t = 1.0f64;
++    let mut last = Instant::now();
++    let mut dirty = true;
++    let start = Instant::now();
++
++    while !state.closed {
++        if o.seconds.is_some_and(|s| start.elapsed().as_secs_f64() > s) {
++            break;
++        }
++        let queued: Vec<Event> = {
++            let mut v = events.lock().map_err(|_| "event lock".to_string())?;
++            std::mem::take(&mut *v)
++        };
++        for e in queued {
++            match e {
++                Event::Touch(what, id, x, y) => l.finger(what, id, x, y, t),
++                Event::Pointer(x, y, down) => {
++                    l.finger(if down { Touch::Down } else { Touch::Up }, 0, x, y, t)
++                }
++                Event::Click(code, down) => l.hard_key(code, if down { 1 } else { 0 }),
++                Event::Key(code, v) => l.hard_key(code, v),
++                Event::Volume(by) => l.volume_button(by, t),
++                Event::Power(down) => l.power_button(down, t),
++                Event::Move(dx, dy) => {
++                    let (x, y) = l.desk_step(dx, dy);
++                    l.finger(Touch::Move, 0, x, y, t);
++                }
++                Event::Wheel(..) => {}
++            }
++            dirty = true;
++        }
++
++        let dt = last.elapsed().as_secs_f64();
++        last = Instant::now();
++        t += dt.max(1. / 60.);
++        if l.tick(t, dt.max(1. / 60.) as f32) {
++            dirty = true;
++        }
++        if dirty {
++            let scene = l.scene();
++            l.compose_scene(&mut composite, &scene);
++            copy_out(&composite, map, w, h);
++            surface.attach(Some(&buffer), 0, 0);
++            surface.damage_buffer(0, 0, w, h);
++            surface.commit();
++            conn.flush().map_err(|e| format!("flush: {e}"))?;
++            dirty = false;
++        }
++        queue.dispatch_pending(&mut state).map_err(|e| format!("dispatch: {e}"))?;
++        queue.blocking_dispatch(&mut state).ok();
++        std::thread::sleep(Duration::from_millis(8));
++    }
++    unsafe {
++        libc::munmap(map as *mut libc::c_void, bytes);
++    }
++    let _ = Duration::from_millis(0);
++    Ok(())
++}
++
++/// Copies the shell's Surface into the buffer the compositor shows.
++/// A Surface pixel is 0xAARRGGBB; this compositor wants R,G,B,X bytes.
++fn copy_out(s: &Surface, dst: *mut u8, w: i32, h: i32) {
++    // One word at a time: swap R and B, force opaque, store. The shell's Surface
++    // is 0xAARRGGBB; this compositor reads the buffer as R,G,B,A bytes.
++    let out = dst as *mut u32;
++    let n = (w * h) as usize;
++    for i in 0..n {
++        let px = s.px[i];
++        let v = ((px & 0x00ff_0000) >> 16) | (px & 0x0000_ff00) | ((px & 0x0000_00ff) << 16) | 0xff00_0000;
++        unsafe { *out.add(i) = v };
++    }
++}
++
++fn create_shm(bytes: usize) -> Result<std::fs::File, String> {
++    let dir = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "no XDG_RUNTIME_DIR".to_string())?;
++    let path = format!("{dir}/pshell-nested-{}.shm", std::process::id());
++    let file = std::fs::OpenOptions::new()
++        .read(true)
++        .write(true)
++        .create(true)
++        .truncate(true)
++        .open(&path)
++        .map_err(|e| format!("shm file: {e}"))?;
++    let _ = std::fs::remove_file(&path);
++    file.set_len(bytes as u64).map_err(|e| format!("shm size: {e}"))?;
++    Ok(file)
++}

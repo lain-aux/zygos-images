@@ -1,0 +1,87 @@
+name: Build the Droidspaces image
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The upstream shell this patch is written against, pinned to the commit.
+  # pShellMaterial 26.12.5.
+  UPSTREAM: https://github.com/poopware-laboratories/pShellMaterial
+  UPSTREAM_COMMIT: d1c5e4f081e31098d7c0b91b1e9409e0f2dd1171
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch upstream and apply the backend
+        run: |
+          set -eux
+          git clone "$UPSTREAM" upstream
+          cd upstream
+          git checkout "$UPSTREAM_COMMIT"
+          git apply --verbose ../patches/0001-nested-zygone-backend.patch
+          git --no-pager diff --stat
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      # rust-lld ships with the toolchain and links musl aarch64; the host cc
+      # does not understand -Wl,--fix-cortex-a53-843419.
+      - name: Build the shell for aarch64
+        working-directory: upstream
+        run: |
+          set -eux
+          mkdir -p .cargo
+          printf '[target.aarch64-unknown-linux-musl]\nlinker = "rust-lld"\n' > .cargo/config.toml
+          cargo build --release --target aarch64-unknown-linux-musl
+          file target/aarch64-unknown-linux-musl/release/pshell
+          ls -l target/aarch64-unknown-linux-musl/release/pshell
+
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Pack the rootfs
+        run: |
+          set -eux
+          mkdir -p out
+          cp upstream/target/aarch64-unknown-linux-musl/release/pshell out/pshellmaterial
+          cp packaging/zygone/desktop packaging/zygone/desktop-offscreen out/
+          cp packaging/zygone/desktop-fix-shm out/ 2>/dev/null || true
+          cat > out/Dockerfile <<'EOF'
+          FROM --platform=linux/arm64 alpine:3.23
+          RUN apk add --no-cache openrc dbus ttf-dejavu
+          COPY pshellmaterial /usr/bin/pshellmaterial
+          COPY desktop /usr/local/bin/desktop
+          COPY desktop-offscreen /usr/local/bin/desktop-offscreen
+          RUN chmod 755 /usr/bin/pshellmaterial /usr/local/bin/desktop /usr/local/bin/desktop-offscreen
+          RUN adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd && \
+              for g in video input tty; do addgroup aux $g 2>/dev/null || true; done
+          EOF
+          docker buildx build --platform linux/arm64 -t pshell-zygone --load out
+          cid=$(docker create --platform linux/arm64 pshell-zygone)
+          docker export "$cid" > rootfs.tar
+          docker rm "$cid"
+          xz -T0 -6 rootfs.tar
+          mv rootfs.tar.xz out/pshellmaterial-zygone-alpine-aarch64.tar.xz
+          (cd out && sha256sum pshellmaterial-zygone-alpine-aarch64.tar.xz > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droidspaces-image
+          path: |
+            out/pshellmaterial-zygone-alpine-aarch64.tar.xz
+            out/SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            out/pshellmaterial-zygone-alpine-aarch64.tar.xz
+            out/SHA256SUMS

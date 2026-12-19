@@ -1,0 +1,60 @@
+#!/bin/sh
+# desktop - start pShellMaterial as a nested desktop on zygone's socket.
+set -u
+case "${1:-}" in
+    -h|--help)
+        echo "desktop            pShellMaterial on zygone's socket"
+        echo "desktop --labwc    labwc instead, if the shell misbehaves"
+        echo "desktop-offscreen  run it with no screen and save a picture"
+        exit 0 ;;
+    --labwc) exec /usr/local/bin/desktop-labwc ;;
+esac
+
+if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
+
+can_host_keymap() {
+    _d=$1
+    mkdir -p -m 700 "$_d" 2>/dev/null || return 1
+    _f="$_d/.keymap-probe.$$"
+    if dd if=/dev/zero of="$_f" bs=1024 count=64 2>/dev/null; then rm -f "$_f"; return 0; fi
+    rm -f "$_f" 2>/dev/null
+    return 1
+}
+rt=
+for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp/xdg-$(id -u)" "/dev/shm/xdg-$(id -u)"; do
+    [ -n "$d" ] || continue
+    if can_host_keymap "$d"; then rt="$d"; break; fi
+done
+if [ -z "$rt" ]; then
+    echo "desktop: no directory here can hold a 64 KiB file, so the desktop cannot start." >&2
+    echo "desktop: that is the disk being full. Free some space:  df -h /tmp" >&2
+    exit 1
+fi
+export XDG_RUNTIME_DIR="$rt"
+
+if [ ! -d /dev/shm ]; then mkdir -p /dev/shm 2>/dev/null && chmod 1777 /dev/shm 2>/dev/null; fi
+if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
+    echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
+    echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
+    exit 1
+fi
+rm -f /dev/shm/.shm-probe.$$ 2>/dev/null
+
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "desktop: no WAYLAND_DISPLAY. On the phone:  zygone start -n NAME" >&2
+    exit 1
+fi
+case "$WAYLAND_DISPLAY" in
+    /*) sock="$WAYLAND_DISPLAY" ;;
+    *)  sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
+if [ ! -S "$sock" ]; then
+    echo "desktop: no socket at $sock - zygone is not running for this container." >&2
+    echo "desktop: on the phone:  zygone stop; zygone start -n NAME" >&2
+    exit 1
+fi
+
+echo "desktop: pShellMaterial on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
+: "${PSHELLMATERIAL_SKIP_SETUP:=1}"
+export PSHELLMATERIAL_SKIP_SETUP
+exec /usr/bin/pshellmaterial --skip-setup
