@@ -9,6 +9,9 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV LANG=C.UTF-8
 
 RUN echo 'Server = http://mirror.archlinuxarm.org/$arch/$repo' > /etc/pacman.d/mirrorlist
+# pacman 7 drops to its 'alpm' download user inside a sandbox; a container build
+# has neither Landlock nor the user namespaces that needs, so it refuses to work.
+RUN grep -q '^DisableSandbox' /etc/pacman.conf || printf '\nDisableSandbox\n' >> /etc/pacman.conf
 RUN pacman-key --init && pacman-key --populate archlinuxarm
 RUN pacman -Syu --noconfirm --needed
 RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
