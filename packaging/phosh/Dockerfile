@@ -13,9 +13,12 @@ RUN apk add --no-cache phosh phoc squeekboard dbus dbus-x11 elogind upower \
                        tzdata openrc ttf-dejavu \
                        phosh-mobile-settings gnome-console portfolio \
                        epiphany gnome-text-editor loupe gnome-calculator \
-                       gnome-backgrounds
+                       gnome-backgrounds dconf
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm /usr/local/bin/
+COPY packaging/phosh/zygone-wallpaper.png /usr/share/backgrounds/zygone.png
+COPY packaging/phosh/dconf/profile-user /etc/dconf/profile/user
+COPY packaging/phosh/dconf/00-zygone-background /etc/dconf/db/local.d/00-zygone-background
 COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
@@ -33,6 +36,10 @@ RUN set -eux; \
     for s in dbus elogind polkit upowerd zygoned-shm; do \
         if [ -x "/etc/init.d/$s" ]; then rc-update add "$s" default; else echo "no $s service in this image"; fi; done; \
     rc-status --all || true
+
+# gnome-backgrounds ships .jxl, which nothing here can decode, so the desktop was
+# black. A PNG and a system dconf default fix that without another loader.
+RUN dconf update
 
 # What this image holds, recorded inside it at build time and checked again
 # against the packed rootfs before anything is released.

@@ -1,0 +1,5 @@
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/zygone.png'
+picture-uri-dark='file:///usr/share/backgrounds/zygone.png'
+picture-options='zoom'
+primary-color='#0b0f18'

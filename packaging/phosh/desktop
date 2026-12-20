@@ -79,6 +79,11 @@ fi
 # ignored by this build). With it, the loader runs in-process.
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
+# GTK4's default renderer wants GL, and with no GPU under it GTK4 apps die with
+# "lost connection to rendering server" while Phosh reports their startup timed
+# out. cairo draws them on the CPU, which is all this container has.
+export GSK_RENDERER=cairo
+
 # No GPU inside the container: zygone hands over a socket, not a render node.
 export WLR_BACKENDS=wayland
 export WLR_RENDERER="${WLR_RENDERER:-pixman}"
