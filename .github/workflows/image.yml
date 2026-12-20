@@ -177,18 +177,27 @@ jobs:
           git log --oneline -1
           ls ztmetro | head
 
-      - name: Build ztMETRO and pack the rootfs
+      - name: Build the ztMETRO image
         run: |
           set -eux
-          mkdir -p out
           docker buildx build --platform linux/arm64 --load \
             --build-arg "ZTOS_COMMIT=$ZTOS_COMMIT" \
             -t ztmetro-zygone -f packaging/ztmetro/Dockerfile .
+          docker image ls ztmetro-zygone
+          df -h /
+
+      # The Arch rootfs is large: stream the export straight into xz instead of
+      # writing a tar beside it, and clear what the build no longer needs.
+      - name: Export and compress the rootfs
+        run: |
+          set -eux
+          rm -rf ztos archarm.tar.gz
+          docker builder prune -af || true
+          mkdir -p out
           cid=$(docker create --platform linux/arm64 ztmetro-zygone /bin/true)
-          docker export "$cid" > rootfs.tar
+          docker export "$cid" | xz -T0 -6 > "out/$IMAGE_ZTMETRO"
           docker rm "$cid"
-          xz -T0 -6 rootfs.tar
-          mv rootfs.tar.xz "out/$IMAGE_ZTMETRO"
+          df -h /
           ls -l out
 
       - name: Prove the image carries the shell we built
