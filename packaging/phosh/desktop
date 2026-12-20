@@ -60,9 +60,8 @@ if [ ! -S "$sock" ]; then
     exit 1
 fi
 
-# The system bus, elogind and polkit are init's job now: the image enables them
-# in OpenRC's default runlevel and `zygoned` waits for Zygone's socket. What is
-# left here is the session itself.
+# The system bus, elogind, UPower and polkit are init's job now: the image
+# enables them in OpenRC's default runlevel. What is left here is the session.
 # Phosh does not need Xwayland, and in a container it cannot have it: Xwayland
 # binds /tmp/.X11-unix/X0..X32, and that directory belongs to root while the
 # session runs as aux, so phoc spends its first seconds failing to bind 33

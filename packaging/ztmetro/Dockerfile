@@ -29,7 +29,7 @@ RUN set -eux; cd /src/ztmetro; \
     rm -rf /src
 
 COPY packaging/ztmetro/desktop packaging/ztmetro/desktop-fix-shm /usr/local/bin/
-RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm /usr/local/bin/desktop-session; \
+RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
     echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
     useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd
 
