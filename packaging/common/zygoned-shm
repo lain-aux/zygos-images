@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# /dev/shm has to be a real tmpfs before anything Wayland starts: wlroots puts
+# its buffers there and a plain directory on the container's disk is the
+# classic "it starts and then dies" case.
+description="Make /dev/shm a tmpfs"
+
+depend() {
+    need localmount
+    before zygoned
+}
+
+start() {
+    ebegin "Making /dev/shm a tmpfs"
+    mkdir -p /dev/shm
+    if mountpoint -q /dev/shm 2>/dev/null; then
+        chmod 1777 /dev/shm
+    else
+        mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm 2>/dev/null || true
+        chmod 1777 /dev/shm 2>/dev/null || true
+    fi
+    eend 0
+}

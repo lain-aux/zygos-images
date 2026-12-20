@@ -38,9 +38,9 @@ if [ -z "$rt" ]; then
 fi
 export XDG_RUNTIME_DIR="$rt"
 
-if [ ! -d /dev/shm ]; then mkdir -p /dev/shm 2>/dev/null && chmod 1777 /dev/shm 2>/dev/null; fi
 if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
     echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
+    echo "desktop: init should have mounted it (rc-service zygoned-shm start)." >&2
     echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
     exit 1
 fi
@@ -60,17 +60,9 @@ if [ ! -S "$sock" ]; then
     exit 1
 fi
 
-# Phosh expects a session bus, and it looks for elogind and UPower to talk to
-# about the battery and the backlight. In a container nothing starts them, so
-# start what is there and carry on if it is not: Phosh runs without them, it
-# just has no battery and no brightness control.
-if [ -z "$(pgrep -x elogind 2>/dev/null)" ] && command -v elogind >/dev/null 2>&1; then
-    elogind >/dev/null 2>&1 &
-fi
-if [ -z "$(pgrep -x upowerd 2>/dev/null)" ] && command -v upower >/dev/null 2>&1; then
-    upower --daemon >/dev/null 2>&1 &
-fi
-
+# The system bus, elogind and polkit are init's job now: the image enables them
+# in OpenRC's default runlevel and `zygoned` waits for Zygone's socket. What is
+# left here is the session itself.
 # Phosh does not need Xwayland, and in a container it cannot have it: Xwayland
 # binds /tmp/.X11-unix/X0..X32, and that directory belongs to root while the
 # session runs as aux, so phoc spends its first seconds failing to bind 33

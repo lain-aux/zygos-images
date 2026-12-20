@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+# The desktop itself, started by init rather than by hand.
+description="Start the desktop on Zygone's socket"
+
+command="/usr/local/bin/desktop-session"
+command_user="aux:aux"
+command_background="true"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+pidfile="/run/zygoned.pid"
+output_log="/var/log/zygoned.log"
+error_log="/var/log/zygoned.log"
+
+depend() {
+    need zygoned-shm
+    use dbus elogind polkit
+    after dbus
+}
+
+start_pre() {
+    checkpath --file --owner aux:aux --mode 0644 /var/log/zygoned.log
+}

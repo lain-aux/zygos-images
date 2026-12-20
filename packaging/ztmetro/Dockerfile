@@ -29,9 +29,12 @@ RUN set -eux; cd /src/ztmetro; \
     rm -rf /src
 
 COPY packaging/ztmetro/desktop packaging/ztmetro/desktop-fix-shm /usr/local/bin/
-RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
+COPY packaging/common/desktop-session /usr/local/bin/
+COPY packaging/ztmetro/zygoned.service /etc/systemd/system/zygoned.service
+RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm /usr/local/bin/desktop-session; \
     echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
-    useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd
+    useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd; \
+    systemctl --root=/ enable zygoned.service || true
 
 CMD ["/bin/sh"]
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=The ztMETRO desktop on Zygone's socket
+After=systemd-user-sessions.service
+
+[Service]
+User=aux
+ExecStart=/usr/local/bin/desktop-session
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

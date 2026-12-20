@@ -63,6 +63,7 @@ jobs:
           mkdir -p out
           cp upstream/target/aarch64-unknown-linux-musl/release/pshell out/pshellmaterial
           cp packaging/zygone/desktop packaging/zygone/desktop-offscreen packaging/zygone/desktop-fix-shm out/
+          cp packaging/common/zygoned-shm packaging/common/zygoned packaging/common/desktop-session out/
           cat > out/Dockerfile <<'EOF'
           FROM --platform=linux/arm64 alpine:3.23
           RUN apk add --no-cache openrc dbus ttf-dejavu
@@ -71,10 +72,20 @@ jobs:
           COPY desktop /usr/local/bin/desktop
           COPY desktop-offscreen /usr/local/bin/desktop-offscreen
           COPY desktop-fix-shm /usr/local/bin/desktop-fix-shm
+          COPY zygoned-shm zygoned desktop-session /usr/local/bin/
           RUN chmod 755 /usr/bin/pshellmaterial /usr/local/bin/desktop \
-                        /usr/local/bin/desktop-offscreen /usr/local/bin/desktop-fix-shm
+                        /usr/local/bin/desktop-offscreen /usr/local/bin/desktop-fix-shm \
+                        /usr/local/bin/desktop-session
           RUN adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd && \
               for g in video input tty; do addgroup aux $g 2>/dev/null || true; done
+          RUN set -eux; \
+              install -m 755 /usr/local/bin/zygoned-shm /etc/init.d/zygoned-shm; \
+              install -m 755 /usr/local/bin/zygoned /etc/init.d/zygoned; \
+              for s in devfs dmesg hwdrivers mdev sysfs cgroups; do rc-update add "$$s" sysinit || true; done; \
+              for s in bootmisc hostname hwclock modules swap sysctl urandom localmount root; do rc-update add "$$s" boot || true; done; \
+              rc-update add local default || true; \
+              for s in dbus zygoned-shm zygoned; do \
+                  if [ -x "/etc/init.d/$$s" ]; then rc-update add "$$s" default; else echo "no $$s service"; fi; done
           EOF
           docker buildx build --platform linux/arm64 -t pshell-zygone --load out
           cid=$(docker create --platform linux/arm64 pshell-zygone)
