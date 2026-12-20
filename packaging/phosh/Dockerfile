@@ -16,23 +16,21 @@ RUN apk add --no-cache phosh phoc squeekboard dbus dbus-x11 elogind upower \
                        gnome-backgrounds
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm /usr/local/bin/
-COPY packaging/common/zygoned-shm packaging/common/zygoned packaging/common/desktop-session /usr/local/bin/
+COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
-              /usr/local/bin/desktop-session \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
  && for g in video input tty audio; do addgroup aux "$g" 2>/dev/null || true; done
 
 # Services come up with the container, not from the launcher: the system bus,
-# elogind for login1 and seats, polkit, /dev/shm, and the desktop itself, which
-# waits for Zygone's socket instead of failing once if the phone has not
-# started it yet.
+# elogind for login1 and seats, UPower for the battery, polkit, and /dev/shm.
+# The desktop is not a service: `desktop` is a plain foreground command.
 RUN set -eux; \
     install -m 755 /usr/local/bin/zygoned-shm /etc/init.d/zygoned-shm; \
-    install -m 755 /usr/local/bin/zygoned /etc/init.d/zygoned; \
+    install -m 755 /usr/local/bin/upowerd /etc/init.d/upowerd; \
     for s in devfs dmesg hwdrivers mdev sysfs cgroups; do rc-update add "$s" sysinit || true; done; \
     for s in bootmisc hostname hwclock modules swap sysctl urandom localmount root; do rc-update add "$s" boot || true; done; \
     rc-update add local default || true; \
-    for s in dbus elogind polkit zygoned-shm zygoned; do \
+    for s in dbus elogind polkit upowerd zygoned-shm; do \
         if [ -x "/etc/init.d/$s" ]; then rc-update add "$s" default; else echo "no $s service in this image"; fi; done; \
     rc-status --all || true
 

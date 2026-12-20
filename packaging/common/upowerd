@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Alpine's upower package ships a D-Bus activation file and no service, so
+# nothing starts it at boot and Phosh's battery indicator has nothing to talk
+# to. This runs the daemon the same way the unit in other distributions does.
+description="UPower power daemon"
+
+command="/usr/libexec/upowerd"
+command_background="true"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+pidfile="/run/upowerd.pid"
+
+depend() {
+    need dbus
+    after dbus
+}
