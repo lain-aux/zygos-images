@@ -57,16 +57,24 @@ if [ ! -S "$sock" ]; then
     exit 1
 fi
 
-# zygone hands over a socket, not a render node, so the default is the CPU
-# renderer; ztMETRO's own drawing goes through Mesa, which falls back to
-# llvmpipe here. --gl keeps Mesa on its default instead.
-if [ "${ZTMETRO_GL:-0}" = 1 ]; then
-    unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
-else
-    export LIBGL_ALWAYS_SOFTWARE=1
-    export WLR_RENDERER="${WLR_RENDERER:-pixman}"
-fi
+# ztMETRO refuses to nest unless its own dev flag says so: without it it stops
+# with "nested: in a window on another desktop without ZTMETRO_NESTED=1".
+export ZTMETRO_NESTED=1
+
+# It draws through wlroots' GLES2 renderer and asserts if it is given pixman, so
+# the renderer has to be gles2 - which needs a DRM render node. A container
+# without /dev/dri cannot give it one and the shell stops after it has nested;
+# say that here instead of leaving a bare assertion behind.
 export WLR_BACKENDS=wayland
+export WLR_RENDERER="${WLR_RENDERER:-gles2}"
+if [ "${ZTMETRO_GL:-0}" != 1 ]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+fi
+if [ ! -e /dev/dri/renderD128 ] && [ ! -e /dev/dri/card0 ]; then
+    echo "desktop: no /dev/dri in this container. ztMETRO needs a render node for its" >&2
+    echo "desktop: GLES2 renderer and will stop right after it nests; give the" >&2
+    echo "desktop: container the phone's GPU (Droidspaces Mali passthrough) to use it." >&2
+fi
 export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
 export XDG_CURRENT_DESKTOP=ztOS
 export XDG_SESSION_TYPE=wayland
