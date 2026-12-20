@@ -71,10 +71,27 @@ if [ -z "$(pgrep -x upowerd 2>/dev/null)" ] && command -v upower >/dev/null 2>&1
     upower --daemon >/dev/null 2>&1 &
 fi
 
+# Phosh does not need Xwayland, and in a container it cannot have it: Xwayland
+# binds /tmp/.X11-unix/X0..X32, and that directory belongs to root while the
+# session runs as aux, so phoc spends its first seconds failing to bind 33
+# sockets and then reports "No display available in the first 33".
+if [ -d /tmp/.X11-unix ] || mkdir -p /tmp/.X11-unix 2>/dev/null; then
+    chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+fi
+
+# GTK loads icons and images through glycin, and glycin re-executes its loader
+# inside bwrap with --unshare-all and --seccomp. A container has no user
+# namespaces, so that loader dies ("Loader process exited early with status 1")
+# and GTK aborts the whole session - the desktop never comes up. Glycin's own
+# switch is GLYCIN_DISABLE_SANDBOX, and it only honours the literal value
+# "i-know-the-risks" (its NEWS says so; "1" and the newer selector names are
+# ignored by this build). With it, the loader runs in-process.
+export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+
 # No GPU inside the container: zygone hands over a socket, not a render node.
 export WLR_BACKENDS=wayland
 export WLR_RENDERER="${WLR_RENDERER:-pixman}"
 export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
 
 echo "desktop: Phosh on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
-exec dbus-run-session -- phoc -S -E start-phosh
+exec dbus-run-session -- phoc -S --no-xwayland -E start-phosh
