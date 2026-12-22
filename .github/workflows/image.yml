@@ -223,10 +223,14 @@ jobs:
             ls /usr/share/xdg-desktop-portal/portals/
             test -x /usr/libexec/xdg-desktop-portal-phosh
             echo "--- the tools the launcher and screenshot need"
-            for b in squeekboard grim slurp xdg-user-dir \
-                     gnome-keyring-daemon phosh phoc; do command -v $b; done
-            # the portal daemon lives in libexec, not on PATH
-            test -x /usr/libexec/xdg-desktop-portal
+            # by path: phosh and both portal daemons are in /usr/libexec, not on PATH
+            for f in /usr/bin/squeekboard /usr/bin/grim /usr/bin/slurp \
+                     /usr/bin/xdg-user-dir /usr/bin/gnome-keyring-daemon \
+                     /usr/bin/phoc /usr/libexec/phosh \
+                     /usr/libexec/xdg-desktop-portal \
+                     /usr/libexec/xdg-desktop-portal-phosh; do
+              test -x "$f" || { echo "the image has no $f"; exit 1; }
+            done
             echo "--- user dirs"
             xdg-user-dir PICTURES || true
             echo "--- nura wallpaper"
