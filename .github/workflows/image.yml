@@ -235,6 +235,11 @@ jobs:
             echo "--- on-screen keyboard default"
             gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled
             test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
+            echo "--- keyboard completion is off (it kills the keyboard on a key press)"
+            gsettings get mobi.phosh.osk completion-mode
+            test "$(gsettings get mobi.phosh.osk completion-mode)" = "[]"
+            echo "--- the launcher refuses a virpipe driver with no virgl socket"
+            grep -q 'virgl_sock' /usr/local/bin/desktop
             echo "--- windows open maximized"
             gsettings get sm.puri.phoc auto-maximize
             test "$(gsettings get sm.puri.phoc auto-maximize)" = true
