@@ -234,7 +234,7 @@ jobs:
             test ! -e /usr/share/xdg-desktop-portal/portals/wlr.portal
             echo "--- screenshot is a command"
             test -x /usr/bin/screenshot
-            /usr/bin/screenshot --help | grep -qi 'command line only'
+            /usr/bin/screenshot --help | grep -qi "command line only"
             echo "--- phosh drawer"
             gsettings get mobi.phosh.shell app-filter-mode
             gsettings get mobi.phosh.shell favorites
