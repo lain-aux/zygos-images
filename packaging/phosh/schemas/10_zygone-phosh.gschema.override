@@ -34,3 +34,13 @@ accent-color='blue'
 # !docked), and a value written into a user's dconf survives the session, so
 # pin it here and again in the launcher rather than trusting the default.
 auto-maximize=true
+
+[mobi.phosh.osk]
+# The on-screen keyboard's completion engine kills the keyboard on the first
+# key press in this container: stevia links libhunspell and libpresage and
+# both are installed, but with completion on the process exits the moment a
+# key is typed, and with it off the keyboard is stable (verified on a phone,
+# Dec 22). Nothing here can yet say which of the two engines is at fault, so
+# the image ships the configuration that works. Turn it back on from Settings
+# once we know more.
+completion-mode=[]
