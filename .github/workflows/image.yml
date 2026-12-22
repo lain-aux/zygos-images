@@ -242,7 +242,10 @@ jobs:
             test -x /etc/init.d/apk-polkit-server
             test -e /usr/share/dbus-1/system.d/dev.Cogitri.apkPolkit2.conf
             test -e /usr/share/polkit-1/actions/dev.Cogitri.apkPolkit2.policy
-            ls /usr/lib/gnome-software/plugins/ | grep -qi apk
+            # The plugin directory is not fixed across distros (Alpine puts it
+            # outside /usr/lib/gnome-software/plugins), so look for the plugin
+            # itself rather than guessing where it lives.
+            find / -xdev -path '*gnome-software*' -name '*apk*' -print -quit | grep -q .
             echo "--- no screenshot portal"
             test ! -e /usr/share/xdg-desktop-portal/portals/wlr.portal
             echo "--- screenshot is a command"
