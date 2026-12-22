@@ -1,0 +1,494 @@
+#!/bin/sh
+# upgrade-image - bring an installed ZygOS phosh container up to this build,
+# without downloading the image again.
+#
+# Run it inside the container, as root:
+#
+#     sh upgrade-image.sh
+#
+# It is safe to run twice: packages already there are skipped, files are
+# rewritten with the same content, services that are already running are left
+# alone. It needs network access only for apk. Nothing is fetched from the
+# repository.
+#
+# What it brings you to: the v0.3.3 image.
+#   - the keyboard phosh 0.59 actually uses (stevia) instead of squeekboard,
+#     which is also what Mobile Settings reads its layouts from
+#   - apk-polkit-rs, without which gnome-software's apk plugin has no catalogue
+#     and cannot list upgrades: the store works after this
+#   - xdg-desktop-portal-wlr removed (it cannot start without PipeWire, which
+#     this image does not carry, so it only logged a failure every session)
+#   - screenshot in /usr/bin, taking an output path, command line only
+#   - the launcher, the session script and the schema defaults of this build
+set -u
+
+say() { printf '%s\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+if [ "$(id -u)" != 0 ]; then
+    say "upgrade-image: run this as root inside the container."
+    exit 1
+fi
+
+# --- packages ---------------------------------------------------------------
+say "== packages"
+ADD="stevia stevia-lang phosh-osk-data-en apk-polkit-rs apk-polkit-rs-openrc grim slurp"
+say "adding: $ADD"
+# apk returns non-zero when a package trigger fails even though the packages
+# went in, so judge by what is installed rather than by apk's exit status.
+# shellcheck disable=SC2086
+apk add --no-cache $ADD || say "upgrade-image: apk reported an error; checking what landed"
+for p in stevia apk-polkit-rs apk-polkit-rs-openrc grim; do
+    if ! apk info -e "$p" >/dev/null 2>&1; then
+        say "upgrade-image: $p is not installed - is the container online?"
+        exit 1
+    fi
+done
+
+for p in squeekboard xdg-desktop-portal-wlr; do
+    if apk info -e "$p" >/dev/null 2>&1; then
+        say "removing: $p"
+        apk del "$p" || say "upgrade-image: could not remove $p (something may depend on it)"
+    fi
+done
+
+# --- files ------------------------------------------------------------------
+say "== files"
+
+say "writing /usr/local/bin/desktop"
+mkdir -p "$(dirname '/usr/local/bin/desktop')"
+cat > '/usr/local/bin/desktop' <<'ZYGOS_FILE_1'
+#!/bin/sh
+# desktop - start Phosh as a nested desktop on zygone's socket.
+#
+# Phosh draws through phoc, and phoc is a wlroots compositor, so with
+# WLR_BACKENDS=wayland it nests inside zygone's socket instead of taking the
+# phone's own display. This is the recipe zygone's own docs give for Phosh.
+set -u
+no_phoc_ini=
+case "${1:-}" in
+    -h|--help)
+        echo "desktop              Phosh on zygone's socket"
+        echo "desktop --soft       the same, forcing the CPU renderer (default)"
+        echo "desktop --no-phoc-ini  skip phosh's phoc.ini (desktop-sized output)"
+        echo "screenshot           save a PNG of the desktop to ~/Pictures/Screenshots"
+        echo "desktop-fix-shm      make /dev/shm a real tmpfs (as root, once)"
+        exit 0 ;;
+    --no-phoc-ini)
+        no_phoc_ini=1 ;;
+esac
+
+if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
+
+# wlroots puts the keyboard keymap in XDG_RUNTIME_DIR and writes 64 KiB there.
+# A directory that takes the write but fails on space is the crash path, so
+# the probe writes the real thing.
+can_host_keymap() {
+    _d=$1
+    mkdir -p -m 700 "$_d" 2>/dev/null || return 1
+    _f="$_d/.keymap-probe.$$"
+    if dd if=/dev/zero of="$_f" bs=1024 count=64 2>/dev/null; then rm -f "$_f"; return 0; fi
+    rm -f "$_f" 2>/dev/null
+    return 1
+}
+rt=
+for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp/xdg-$(id -u)" "/dev/shm/xdg-$(id -u)"; do
+    [ -n "$d" ] || continue
+    if can_host_keymap "$d"; then rt="$d"; break; fi
+done
+if [ -z "$rt" ]; then
+    echo "desktop: no directory here can hold a 64 KiB file, so the desktop cannot start." >&2
+    echo "desktop: that is the disk being full. Free some space:  df -h /tmp" >&2
+    exit 1
+fi
+export XDG_RUNTIME_DIR="$rt"
+
+if [ ! -d /dev/shm ] || ! ( : > /dev/shm/.shm-probe.$$ ) 2>/dev/null; then
+    echo "desktop: /dev/shm is missing or not writable by $(id -un)." >&2
+    echo "desktop: init should have mounted it (rc-service zygoned-shm start)." >&2
+    echo "desktop: as root, once:  sh /usr/local/bin/desktop-fix-shm" >&2
+    exit 1
+fi
+rm -f /dev/shm/.shm-probe.$$ 2>/dev/null
+
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "desktop: no WAYLAND_DISPLAY. On the phone:  zygone start -n NAME" >&2
+    exit 1
+fi
+case "$WAYLAND_DISPLAY" in
+    /*) sock="$WAYLAND_DISPLAY" ;;
+    *)  sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
+if [ ! -S "$sock" ]; then
+    echo "desktop: no socket at $sock - zygone is not running for this container." >&2
+    echo "desktop: on the phone:  zygone stop; zygone start -n NAME" >&2
+    exit 1
+fi
+
+# The desktop name. Portals pick their backend from it: with
+# XDG_CURRENT_DESKTOP=Phosh, xdg-desktop-portal reads
+# /usr/share/xdg-desktop-portal/phosh-portals.conf, which routes the file
+# chooser to the phosh ("phrosh") backend - the mobile one - and the secret
+# service to gnome-keyring. Without it the generic defaults are used and the
+# file chooser falls through to the desktop-style GTK one. phosh's own
+# session sets these from its .desktop file; nothing else here does.
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Phosh:GNOME}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-phosh}"
+export XDG_SESSION_TYPE=wayland
+
+# The system bus, elogind, UPower and polkit are init's job now: the image
+# enables them in OpenRC's default runlevel. What is left here is the session.
+# Phosh does not need Xwayland, and in a container it cannot have it: Xwayland
+# binds /tmp/.X11-unix/X0..X32, and that directory belongs to root while the
+# session runs as aux, so phoc spends its first seconds failing to bind 33
+# sockets and then reports "No display available in the first 33".
+if [ -d /tmp/.X11-unix ] || mkdir -p /tmp/.X11-unix 2>/dev/null; then
+    chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+fi
+
+# GTK loads icons and images through glycin, and glycin re-executes its loader
+# inside bwrap with --unshare-all and --seccomp. A container has no user
+# namespaces, so that loader dies ("Loader process exited early with status 1")
+# and GTK aborts the whole session - the desktop never comes up. Glycin's own
+# switch is GLYCIN_DISABLE_SANDBOX, and it only honours the literal value
+# "i-know-the-risks" (its NEWS says so; "1" and the newer selector names are
+# ignored by this build). With it, the loader runs in-process.
+export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+
+# WebKit (Epiphany) has the same problem with its own bubblewrap sandbox, and
+# dies at startup without the switch. Two names because the variable was
+# renamed: 2.42+ reads the first, older builds the second.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
+export WEBKIT_FORCE_SANDBOX="${WEBKIT_FORCE_SANDBOX:-0}"
+
+# GTK4's default renderer wants GL, and with no GPU under it GTK4 apps die with
+# "lost connection to rendering server" while Phosh reports their startup timed
+# out. cairo draws them on the CPU, which is all this container has.
+export GSK_RENDERER=cairo
+
+# No GPU inside the container: zygone hands over a socket, not a render node.
+export WLR_BACKENDS=wayland
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
+
+# Windows open maximized, inside the work area the top panel and the home bar
+# leave for them. phoc decides that from sm.puri.phoc auto-maximize (it binds
+# changed::auto-maximize and maximizes every parentless toplevel into the
+# output's usable area); the only thing that turns it off is Phosh's docked
+# mode, and Phosh writes its answer into the user's dconf, where it outlives
+# the session. Set it for this session too, so a stale value cannot leave
+# every window floating over the bars with the gesture handle unreachable.
+if command -v gsettings >/dev/null 2>&1; then
+    gsettings set sm.puri.phoc auto-maximize true 2>/dev/null \
+        || echo "desktop: could not set sm.puri.phoc auto-maximize; windows may open floating" >&2
+fi
+
+# Phosh's own phoc.ini gives the nested output a phone's geometry
+# ([output:WL-1] mode = 360x720), which is what makes Phosh lay out a phone:
+# windows maximised inside the work area, the home bar along the bottom of it.
+# Without it the nested output takes the size of zygone's surface, Phosh lays
+# out a desktop, and a window can sit over the home bar. `--no-phoc-ini` skips
+# it if zygone's scaling makes the geometry look wrong.
+phoc_ini=/usr/share/phosh/phoc.ini
+[ -n "$no_phoc_ini" ] && phoc_ini=
+
+echo "desktop: Phosh on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR${phoc_ini:+, config $phoc_ini}"
+if [ -n "$phoc_ini" ] && [ -f "$phoc_ini" ]; then
+    exec dbus-run-session -- phoc -S --no-xwayland -C "$phoc_ini" -E start-phosh
+fi
+exec dbus-run-session -- phoc -S --no-xwayland -E start-phosh
+ZYGOS_FILE_1
+
+say "writing /usr/local/bin/start-phosh"
+mkdir -p "$(dirname '/usr/local/bin/start-phosh')"
+cat > '/usr/local/bin/start-phosh' <<'ZYGOS_FILE_2'
+#!/bin/sh
+# start-phosh - the session phoc runs: the session services, the on-screen
+# keyboard, then Phosh.
+#
+# phoc starts this inside `dbus-run-session`, so everything exported here
+# reaches Phosh and every app Phosh starts.
+set -u
+
+# The secret service. Phosh depends on dbus:org.freedesktop.Secrets, and apps
+# that keep a password (the browser, evolution-data-server behind Calendar)
+# fail or hang without it. On a phone a PAM login starts gnome-keyring; a
+# container has no login, so nothing does, and the name is never claimed.
+# gnome-keyring-daemon prints the environment the clients need; pass it on.
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    if keyring_env=$(gnome-keyring-daemon --start --components=secrets 2>/dev/null); then
+        for line in $keyring_env; do
+            case "$line" in
+                GNOME_KEYRING_CONTROL=*|SSH_AUTH_SOCK=*) export "$line" ;;
+            esac
+        done
+    else
+        echo "start-phosh: gnome-keyring-daemon did not start" >&2
+    fi
+fi
+
+# XDG user directories. Phosh's screenshot saves into
+# $(xdg-user-dir PICTURES)/Screenshots, and that path comes from
+# ~/.config/user-dirs.dirs, which this writes on first run. Without it
+# g_get_user_special_dir() returns nothing and the screenshot has no target.
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    xdg-user-dirs-update --force >/dev/null 2>&1 || true
+fi
+
+# The on-screen keyboard. Phosh shows it when a text field is focused and
+# sm.puri.OSK0 is owned on the session bus, and the process that owns it has to
+# keep running: if it exits once, the keyboard is gone for the rest of the
+# session and Phosh has no way to bring it back.
+#
+# Phosh 0.59's keyboard is stevia (phosh-osk-stevia). squeekboard is the older
+# one and is only a fallback: stevia is what phosh-mobile-settings reads its
+# layouts and shortcuts from, so on an image with both, squeekboard would give
+# a keyboard that the settings app cannot configure.
+osk=
+for c in phosh-osk-stevia squeekboard; do
+    if command -v "$c" >/dev/null 2>&1; then osk=$c; break; fi
+done
+if [ -n "$osk" ]; then
+    (
+        while :; do
+            "$osk"
+            echo "start-phosh: $osk exited ($?), restarting" >&2
+            sleep 2
+        done
+    ) >"/tmp/$osk.log" 2>&1 &
+else
+    echo "start-phosh: no on-screen keyboard installed" >&2
+fi
+
+for p in /usr/libexec/phosh /usr/bin/phosh; do
+    [ -x "$p" ] && exec "$p" --unlocked
+done
+echo "start-phosh: no phosh binary in this image" >&2
+exit 1
+ZYGOS_FILE_2
+
+say "writing /usr/bin/screenshot"
+mkdir -p "$(dirname '/usr/bin/screenshot')"
+cat > '/usr/bin/screenshot' <<'ZYGOS_FILE_3'
+#!/bin/sh
+# screenshot - save a PNG of the running Phosh desktop with grim.
+#
+# Command line only. There is no screenshot portal in this image: the wlr
+# portal needs PipeWire and a session manager, and a container with no audio
+# device is not worth dragging that in for. So this is a plain command you run
+# in the terminal, and it talks to phoc's own Wayland socket directly.
+#
+# phoc draws on its own socket inside the container; WAYLAND_DISPLAY is
+# zygone's outer socket, so grim cannot be pointed at $WAYLAND_DISPLAY. Find
+# phoc's socket instead of guessing its name: zygone's is known, the others in
+# the runtime directory are candidates, and grim says which one works.
+set -u
+
+usage() {
+    echo "screenshot [FILE]        save a PNG of the whole desktop"
+    echo "                         (default ~/Pictures/Screenshots/screenshot-DATE.png)"
+    echo "screenshot -r [FILE]     pick a region with slurp first"
+    echo
+    echo "Command line only: this image has no screenshot portal and no PipeWire,"
+    echo "so an app's Share/Screenshot button cannot reach it. Run it in a terminal."
+}
+
+region=
+out=
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        -r|--region) region=1 ;;
+        -*) echo "screenshot: unknown option $arg" >&2; usage >&2; exit 2 ;;
+        *) out=$arg ;;
+    esac
+done
+
+if [ -n "$out" ]; then
+    case "$out" in
+        /*) ;;
+        *) out="$PWD/$out" ;;
+    esac
+    mkdir -p "$(dirname "$out")" || exit 1
+else
+    out_dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
+    [ -n "${out_dir:-}" ] || out_dir="$HOME/Pictures"
+    mkdir -p "$out_dir/Screenshots" || exit 1
+    out="$out_dir/Screenshots/screenshot-$(date +%Y%m%d-%H%M%S).png"
+fi
+
+command -v grim >/dev/null 2>&1 || { echo "screenshot: grim is not installed" >&2; exit 1; }
+
+rt=${XDG_RUNTIME_DIR:-/tmp/xdg-$(id -u)}
+outer=${WAYLAND_DISPLAY:-}
+for s in "$rt"/wayland-*; do
+    [ -S "$s" ] || continue
+    name=${s##*/}
+    [ "$name" = "$outer" ] && continue
+    if [ -n "$region" ] && command -v slurp >/dev/null 2>&1; then
+        geom=$(WAYLAND_DISPLAY=$name slurp 2>/dev/null) || continue
+        [ -n "$geom" ] || continue
+        WAYLAND_DISPLAY=$name grim -g "$geom" -t png "$out" 2>/dev/null && { echo "saved $out"; exit 0; }
+    else
+        WAYLAND_DISPLAY=$name grim -t png "$out" 2>/dev/null && { echo "saved $out"; exit 0; }
+    fi
+done
+echo "screenshot: no phoc socket in $rt - is the desktop running?" >&2
+exit 1
+ZYGOS_FILE_3
+
+say "writing /usr/local/bin/session-test"
+mkdir -p "$(dirname '/usr/local/bin/session-test')"
+cat > '/usr/local/bin/session-test' <<'ZYGOS_FILE_4'
+#!/bin/sh
+# session-test - start the image's own session headless and check that what a
+# person actually opens comes up. Run inside the image, as root, in CI.
+#
+# It is the same launcher and the same phoc.ini the phone uses, only with
+# wlroots' headless backend instead of zygone's socket, so a failure here is a
+# failure on the phone too.
+set -u
+
+export XDG_RUNTIME_DIR=/tmp/xdg-session-test
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+export GSK_RENDERER=cairo
+export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_DESKTOP=phosh XDG_SESSION_TYPE=wayland
+export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+# Mobile Settings talks to the system bus (sensor panel); without one it
+# segfaults, which is not something a user should ever see.
+mkdir -p /run/dbus
+[ -s /etc/machine-id ] || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+dbus-daemon --system --fork 2>/dev/null || echo "session-test: system bus did not start"
+
+fail() {
+    echo "session-test: $*" >&2
+    exit 1
+}
+
+dbus-run-session -- sh -c '
+    phoc -S --no-xwayland -C /usr/share/phosh/phoc.ini -E /usr/local/bin/start-phosh &
+    sleep 30
+
+    # The on-screen keyboard owns sm.puri.OSK0; phosh only shows it when a text
+    # field is focused and that name is taken.
+    if dbus-send --session --dest=org.freedesktop.DBus --type=method_call \
+            --print-reply / org.freedesktop.DBus.GetNameOwner \
+            string:sm.puri.OSK0 >/dev/null 2>&1; then
+        echo "session-test: on-screen keyboard owns sm.puri.OSK0"
+    else
+        echo "session-test: no on-screen keyboard on the session bus" >&2
+        exit 1
+    fi
+
+    # Mobile Settings is the app a person uses to change half of these
+    # behaviours; it has to launch.
+    phosh-mobile-settings &
+    ms=$!
+    sleep 20
+    if kill -0 "$ms" 2>/dev/null; then
+        echo "session-test: phosh-mobile-settings is up"
+        kill "$ms"
+    else
+        wait "$ms"
+        echo "session-test: phosh-mobile-settings exited with $?" >&2
+        exit 1
+    fi
+
+    # A screenshot through the command, not a portal.
+    /usr/bin/screenshot /tmp/session-test.png || exit 1
+    test -s /tmp/session-test.png || exit 1
+    echo "session-test: screenshot wrote a file"
+    kill %1 2>/dev/null
+' || fail "the headless session did not come up"
+
+echo "session-test: ok"
+ZYGOS_FILE_4
+
+say "writing /usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override"
+mkdir -p "$(dirname '/usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override')"
+cat > '/usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override' <<'ZYGOS_FILE_5'
+# Defaults Phosh needs from the image, the same way Nura sets them: a
+# gschema override, not a dconf key, so they are the default for every user
+# and a person can still change them from Settings.
+
+[org.gnome.desktop.a11y.applications]
+# Phosh only shows the on-screen keyboard while this is on. Phosh's own
+# override sets it for the "Phosh" GSettings profile only, and nothing in a
+# container activates a profile, so the default stays off and the keyboard
+# never appears however healthy squeekboard is.
+screen-keyboard-enabled=true
+
+[mobi.phosh.shell]
+# Show every installed app in the drawer. The default filters by the
+# "adaptive" desktop-file tag, which almost nothing in Alpine sets, so the
+# drawer would look half empty. The schema is mobi.phosh.shell in Phosh 0.59
+# (sm.puri.phosh was the old name; a section under the old name is silently
+# ignored, which the image smoke test caught).
+app-filter-mode=[]
+favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome.TextEditor.desktop', 'firefox-esr.desktop']
+
+[org.gnome.desktop.interface]
+# Nura sets a blue accent because Phosh has no accent-colour support of its
+# own; the green default looks like a different desktop.
+accent-color='blue'
+
+[sm.puri.phoc]
+# The switch that decides whether a window opens maximized. phoc reads it at
+# startup (phoc's desktop.c binds changed::auto-maximize) and maximizes every
+# main toplevel into the output's work area - the area left over after the top
+# panel and the home bar have taken their exclusive zones. With it off, a
+# window keeps its own size and sits over the home bar and the panel, and the
+# gesture handle and the control centre cannot be reached. It defaults to true,
+# but Phosh's own docked mode writes it off (docked-manager.c sets it to
+# !docked), and a value written into a user's dconf survives the session, so
+# pin it here and again in the launcher rather than trusting the default.
+auto-maximize=true
+ZYGOS_FILE_5
+
+say "writing /etc/dconf/profile/user"
+mkdir -p "$(dirname '/etc/dconf/profile/user')"
+cat > '/etc/dconf/profile/user' <<'ZYGOS_FILE_6'
+user-db:user
+system-db:local
+ZYGOS_FILE_6
+
+say "writing /etc/dconf/db/local.d/00-zygone-background"
+mkdir -p "$(dirname '/etc/dconf/db/local.d/00-zygone-background')"
+cat > '/etc/dconf/db/local.d/00-zygone-background' <<'ZYGOS_FILE_7'
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/zygone.png'
+picture-uri-dark='file:///usr/share/backgrounds/zygone.png'
+picture-options='zoom'
+primary-color='#0b0f18'
+ZYGOS_FILE_7
+
+chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/session-test \
+          /usr/bin/screenshot
+
+# The schema defaults only take effect once they are compiled, and dconf only
+# sees the system database once it has been updated.
+glib-compile-schemas /usr/share/glib-2.0/schemas
+dconf update
+
+# --- services ---------------------------------------------------------------
+say "== services"
+if [ -x /etc/init.d/apk-polkit-server ]; then
+    rc-update add apk-polkit-server default >/dev/null 2>&1 || true
+    if rc-service apk-polkit-server status >/dev/null 2>&1; then
+        say "apk-polkit-server already running"
+    else
+        rc-service apk-polkit-server start || say "upgrade-image: could not start apk-polkit-server"
+    fi
+else
+    say "upgrade-image: no apk-polkit-server service; the store will stay empty"
+fi
+
+say "== done"
+say "Restart the desktop for the new launcher and keyboard to take effect:"
+say "  leave the session, then run  desktop  again as aux."
+say "The store needs the system bus and apk-polkit-server, both of which this"
+say "script leaves enabled; if Software still shows nothing, run"
+say "  rc-service apk-polkit-server status"

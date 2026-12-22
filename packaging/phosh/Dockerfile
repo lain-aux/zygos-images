@@ -39,7 +39,13 @@ RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 #     (dbus:org.freedesktop.Secrets) and what apps store passwords in.
 #   gvfs, localsearch, thumbnailers, glycin loaders: what nautilus, the image
 #     viewer and the file chooser read files and make previews with.
-#   gnome-software + its apk backend: the store.
+#   gnome-software + its apk backend, and apk-polkit-rs behind that backend:
+#     the store. gnome-software-plugin-apk2 talks to dev.Cogitri.apkPolkit2 on
+#     the system bus for every catalogue and upgrade query (its setup_async
+#     connects there and throws without it), so with no apk-polkit-rs the store
+#     shows no apps and no plugin can list distro upgrades - exactly what an
+#     image without it does. apk-polkit-rs-openrc brings the service that owns
+#     the name.
 #   firefox-esr + mobile-config-firefox: the browser Nura ships, set up for a
 #     phone.
 RUN apk add --no-cache \
@@ -52,7 +58,7 @@ RUN apk add --no-cache \
         gnome-keyring gcr-ssh-agent gvfs localsearch \
         glycin-loaders-all glycin-thumbnailer gst-thumbnailers \
         gnome-bluetooth iio-sensor-proxy power-profiles-daemon \
-        gnome-software gnome-software-plugin-apk2 \
+        gnome-software gnome-software-plugin-apk2 apk-polkit-rs apk-polkit-rs-openrc \
         nautilus papers gnome-clocks gnome-calendar gnome-weather gnome-maps \
         lollypop firefox-esr mobile-config-firefox \
         grim slurp font-droid font-twemoji
@@ -71,6 +77,9 @@ RUN apk add --no-cache --allow-untrusted \
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
      packaging/phosh/session-test /usr/local/bin/
+# The delta script that brings an older install up to this build; it is also
+# attached to the release so it can be sent to a phone without a new image.
+COPY packaging/phosh/upgrade-image.sh /usr/local/bin/upgrade-image
 # screenshot is a plain command, so it lives where commands live.
 COPY packaging/phosh/screenshot /usr/bin/screenshot
 COPY packaging/phosh/zygone-wallpaper.png /usr/share/backgrounds/zygone.png
@@ -79,7 +88,7 @@ COPY packaging/phosh/dconf/00-zygone-background /etc/dconf/db/local.d/00-zygone-
 COPY packaging/phosh/schemas/10_zygone-phosh.gschema.override /usr/share/glib-2.0/schemas/
 COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
-              /usr/local/bin/session-test /usr/bin/screenshot \
+              /usr/local/bin/session-test /usr/local/bin/upgrade-image /usr/bin/screenshot \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
  && for g in video input tty audio; do addgroup aux "$g" 2>/dev/null || true; done
 
@@ -92,7 +101,7 @@ RUN set -eux; \
     for s in devfs dmesg hwdrivers mdev sysfs cgroups; do rc-update add "$s" sysinit || true; done; \
     for s in bootmisc hostname hwclock modules swap sysctl urandom localmount root; do rc-update add "$s" boot || true; done; \
     rc-update add local default || true; \
-    for s in dbus elogind polkit upowerd zygoned-shm; do \
+    for s in dbus elogind polkit upowerd zygoned-shm apk-polkit-server; do \
         if [ -x "/etc/init.d/$s" ]; then rc-update add "$s" default; else echo "no $s service in this image"; fi; done; \
     rc-status --all || true
 

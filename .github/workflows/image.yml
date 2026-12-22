@@ -194,6 +194,10 @@ jobs:
             || { echo "the image has no on-screen keyboard"; exit 1; }
           grep -q '^phosh-osk-data-en-' verify/etc/image-packages.txt \
             || { echo "the image has no OSK completion data"; exit 1; }
+          # The store: gnome-software's apk plugin needs apk-polkit-rs on the
+          # system bus, or it has no catalogue and no upgrades at all.
+          grep -q '^apk-polkit-rs-' verify/etc/image-packages.txt \
+            || { echo "the image has no apk-polkit-rs, so the store cannot work"; exit 1; }
           # What Nura's own phosh UI brings and a bare Alpine phosh image lacks.
           for p in xdg-desktop-portal- xdg-desktop-portal-phosh- xdg-desktop-portal-gtk- \
                    xdg-user-dirs- gnome-keyring- gnome-software- gnome-software-plugin-apk2- \
@@ -234,6 +238,11 @@ jobs:
             echo "--- windows open maximized"
             gsettings get sm.puri.phoc auto-maximize
             test "$(gsettings get sm.puri.phoc auto-maximize)" = true
+            echo "--- the store can talk to apk"
+            test -x /etc/init.d/apk-polkit-server
+            test -e /usr/share/dbus-1/system.d/dev.Cogitri.apkPolkit2.conf
+            test -e /usr/share/polkit-1/actions/dev.Cogitri.apkPolkit2.policy
+            ls /usr/lib/gnome-software/plugins/ | grep -qi apk
             echo "--- no screenshot portal"
             test ! -e /usr/share/xdg-desktop-portal/portals/wlr.portal
             echo "--- screenshot is a command"
@@ -280,7 +289,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/${{ env.IMAGE_PHOSH }}
+          files: |
+            out/${{ env.IMAGE_PHOSH }}
+            packaging/phosh/upgrade-image.sh
 
       - uses: actions/upload-artifact@v4
         continue-on-error: true
