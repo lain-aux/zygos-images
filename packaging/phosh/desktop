@@ -111,6 +111,18 @@ export WLR_BACKENDS=wayland
 export WLR_RENDERER="${WLR_RENDERER:-pixman}"
 export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
 
+# Windows open maximized, inside the work area the top panel and the home bar
+# leave for them. phoc decides that from sm.puri.phoc auto-maximize (it binds
+# changed::auto-maximize and maximizes every parentless toplevel into the
+# output's usable area); the only thing that turns it off is Phosh's docked
+# mode, and Phosh writes its answer into the user's dconf, where it outlives
+# the session. Set it for this session too, so a stale value cannot leave
+# every window floating over the bars with the gesture handle unreachable.
+if command -v gsettings >/dev/null 2>&1; then
+    gsettings set sm.puri.phoc auto-maximize true 2>/dev/null \
+        || echo "desktop: could not set sm.puri.phoc auto-maximize; windows may open floating" >&2
+fi
+
 # Phosh's own phoc.ini gives the nested output a phone's geometry
 # ([output:WL-1] mode = 360x720), which is what makes Phosh lay out a phone:
 # windows maximised inside the work area, the home bar along the bottom of it.

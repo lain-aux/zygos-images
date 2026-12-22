@@ -22,3 +22,15 @@ favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome
 # Nura sets a blue accent because Phosh has no accent-colour support of its
 # own; the green default looks like a different desktop.
 accent-color='blue'
+
+[sm.puri.phoc]
+# The switch that decides whether a window opens maximized. phoc reads it at
+# startup (phoc's desktop.c binds changed::auto-maximize) and maximizes every
+# main toplevel into the output's work area - the area left over after the top
+# panel and the home bar have taken their exclusive zones. With it off, a
+# window keeps its own size and sits over the home bar and the panel, and the
+# gesture handle and the control centre cannot be reached. It defaults to true,
+# but Phosh's own docked mode writes it off (docked-manager.c sets it to
+# !docked), and a value written into a user's dconf survives the session, so
+# pin it here and again in the launcher rather than trusting the default.
+auto-maximize=true

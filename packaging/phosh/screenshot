@@ -1,26 +1,51 @@
 #!/bin/sh
-# screenshot - save a PNG of the running desktop with grim.
+# screenshot - save a PNG of the running Phosh desktop with grim.
 #
-# phoc draws on its own Wayland socket inside the container; WAYLAND_DISPLAY
-# is zygone's outer socket, so grim cannot be pointed at $WAYLAND_DISPLAY.
-# Find phoc's socket instead of guessing its name: zygone's is known, the
-# others in the runtime directory are candidates, and grim says which one
-# works.
+# Command line only. There is no screenshot portal in this image: the wlr
+# portal needs PipeWire and a session manager, and a container with no audio
+# device is not worth dragging that in for. So this is a plain command you run
+# in the terminal, and it talks to phoc's own Wayland socket directly.
+#
+# phoc draws on its own socket inside the container; WAYLAND_DISPLAY is
+# zygone's outer socket, so grim cannot be pointed at $WAYLAND_DISPLAY. Find
+# phoc's socket instead of guessing its name: zygone's is known, the others in
+# the runtime directory are candidates, and grim says which one works.
 set -u
-region=
-case "${1:-}" in
-    -h|--help)
-        echo "screenshot            save the whole desktop to ~/Pictures/Screenshots"
-        echo "screenshot -r         pick a region with slurp first"
-        exit 0 ;;
-    -r|--region)
-        region=1 ;;
-esac
 
-out_dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
-[ -n "${out_dir:-}" ] || out_dir="$HOME/Pictures"
-mkdir -p "$out_dir/Screenshots" || exit 1
-out="$out_dir/Screenshots/screenshot-$(date +%Y%m%d-%H%M%S).png"
+usage() {
+    echo "screenshot [FILE]        save a PNG of the whole desktop"
+    echo "                         (default ~/Pictures/Screenshots/screenshot-DATE.png)"
+    echo "screenshot -r [FILE]     pick a region with slurp first"
+    echo
+    echo "Command line only: this image has no screenshot portal and no PipeWire,"
+    echo "so an app's Share/Screenshot button cannot reach it. Run it in a terminal."
+}
+
+region=
+out=
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        -r|--region) region=1 ;;
+        -*) echo "screenshot: unknown option $arg" >&2; usage >&2; exit 2 ;;
+        *) out=$arg ;;
+    esac
+done
+
+if [ -n "$out" ]; then
+    case "$out" in
+        /*) ;;
+        *) out="$PWD/$out" ;;
+    esac
+    mkdir -p "$(dirname "$out")" || exit 1
+else
+    out_dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
+    [ -n "${out_dir:-}" ] || out_dir="$HOME/Pictures"
+    mkdir -p "$out_dir/Screenshots" || exit 1
+    out="$out_dir/Screenshots/screenshot-$(date +%Y%m%d-%H%M%S).png"
+fi
+
+command -v grim >/dev/null 2>&1 || { echo "screenshot: grim is not installed" >&2; exit 1; }
 
 rt=${XDG_RUNTIME_DIR:-/tmp/xdg-$(id -u)}
 outer=${WAYLAND_DISPLAY:-}

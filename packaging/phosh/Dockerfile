@@ -24,10 +24,16 @@ RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 # The second block is what Nura's own phosh UI installs around Phosh
 # (postmarketos-ui-phosh -> postmarketos-base-ui-gnome), minus the parts that
 # need phone hardware a container does not have:
-#   xdg-desktop-portal + its phosh/gtk/wlr backends: the portals.
+#   xdg-desktop-portal + its phosh and gtk backends: the portals.
 #     xdg-desktop-portal-phosh ships the "phrosh" backend, which is the mobile
 #     file chooser; with no portal at all GTK apps open their own
 #     desktop-style chooser instead, and Phosh's own file handling is bypassed.
+#     xdg-desktop-portal-wlr is deliberately NOT here: its screencast backend
+#     needs PipeWire and a PipeWire session manager, and a container with no
+#     audio device has no business running either. Without PipeWire it cannot
+#     start at all, and xdg-desktop-portal then logs a failed activation every
+#     session for something the user can do nothing about. Screenshots are the
+#     `screenshot` command instead (grim, in /usr/bin), which needs neither.
 #   xdg-user-dirs: ~/Pictures and the rest, which Phosh's screenshot writes to.
 #   gnome-keyring, gcr-ssh-agent: the secret service Phosh depends on
 #     (dbus:org.freedesktop.Secrets) and what apps store passwords in.
@@ -42,7 +48,7 @@ RUN apk add --no-cache \
         epiphany gnome-text-editor loupe gnome-calculator \
         gnome-backgrounds dconf \
         xdg-desktop-portal xdg-desktop-portal-phosh xdg-desktop-portal-gtk \
-        xdg-desktop-portal-wlr xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
+        xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
         gnome-keyring gcr-ssh-agent gvfs localsearch \
         glycin-loaders-all glycin-thumbnailer gst-thumbnailers \
         gnome-bluetooth iio-sensor-proxy power-profiles-daemon \
@@ -64,14 +70,16 @@ RUN apk add --no-cache --allow-untrusted \
         nura-artwork-icons@nura
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
-     packaging/phosh/screenshot /usr/local/bin/
+     /usr/local/bin/
+# screenshot is a plain command, so it lives where commands live.
+COPY packaging/phosh/screenshot /usr/bin/screenshot
 COPY packaging/phosh/zygone-wallpaper.png /usr/share/backgrounds/zygone.png
 COPY packaging/phosh/dconf/profile-user /etc/dconf/profile/user
 COPY packaging/phosh/dconf/00-zygone-background /etc/dconf/db/local.d/00-zygone-background
 COPY packaging/phosh/schemas/10_zygone-phosh.gschema.override /usr/share/glib-2.0/schemas/
 COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
-              /usr/local/bin/screenshot \
+              /usr/bin/screenshot \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
  && for g in video input tty audio; do addgroup aux "$g" 2>/dev/null || true; done
 
@@ -102,7 +110,8 @@ RUN set -eux; \
 # against the packed rootfs before anything is released.
 RUN set -eux; cd /; \
     { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/squeekboard \
-               usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir; do \
+               usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir \
+               usr/bin/screenshot; do \
         [ -x "$f" ] && sha256sum "$f"; done; } > /usr/local/share/phosh.sha256; \
     test -s /usr/local/share/phosh.sha256; cat /usr/local/share/phosh.sha256; \
     apk info -v | sort > /etc/image-packages.txt

@@ -157,7 +157,7 @@ jobs:
           rm -rf verify && mkdir verify
           tar -xJf "out/$IMAGE_PHOSH" -C verify \
             usr/local/share/phosh.sha256 usr/local/bin/desktop usr/local/bin/start-phosh \
-            usr/local/bin/screenshot etc/image-packages.txt etc/apk/repositories \
+            usr/bin/screenshot etc/image-packages.txt etc/apk/repositories \
             usr/share/xdg-desktop-portal/phosh-portals.conf \
             usr/share/xdg-desktop-portal/portals/phrosh.portal \
             usr/share/gnome-background-properties/nura-gnome.xml \
@@ -168,11 +168,22 @@ jobs:
             tar -xJf "out/$IMAGE_PHOSH" -C verify "$f"
           done
           ( cd verify && sha256sum -c usr/local/share/phosh.sha256 )
-          for f in desktop start-phosh screenshot; do
+          for f in desktop start-phosh; do
             test "$(sha256sum "packaging/phosh/$f" | cut -d' ' -f1)" = \
                  "$(sha256sum "verify/usr/local/bin/$f" | cut -d' ' -f1)" \
               || { echo "the image does not hold the $f we wrote"; exit 1; }
           done
+          test "$(sha256sum packaging/phosh/screenshot | cut -d' ' -f1)" = \
+               "$(sha256sum verify/usr/bin/screenshot | cut -d' ' -f1)" \
+            || { echo "the image does not hold the screenshot we wrote"; exit 1; }
+          # No screenshot portal: the wlr backend needs PipeWire, which this
+          # image does not ship, and its failed activation is log noise the
+          # user cannot act on.
+          if grep -q '^xdg-desktop-portal-wlr-' verify/etc/image-packages.txt; then
+            echo "xdg-desktop-portal-wlr is in the image but cannot work without PipeWire"; exit 1
+          fi
+          # Maximization is what keeps windows inside the work area; the smoke
+          # test below reads the default out of the image itself.
           grep -q '^phosh-0\.59' verify/etc/image-packages.txt \
             || { echo "the image has no Phosh 0.59"; exit 1; }
           grep -q '^phoc-' verify/etc/image-packages.txt \
@@ -216,6 +227,14 @@ jobs:
             echo "--- on-screen keyboard default"
             gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled
             test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
+            echo "--- windows open maximized"
+            gsettings get sm.puri.phoc auto-maximize
+            test "$(gsettings get sm.puri.phoc auto-maximize)" = true
+            echo "--- no screenshot portal"
+            test ! -e /usr/share/xdg-desktop-portal/portals/wlr.portal
+            echo "--- screenshot is a command"
+            test -x /usr/bin/screenshot
+            /usr/bin/screenshot --help | grep -qi 'command line only'
             echo "--- phosh drawer"
             gsettings get mobi.phosh.shell app-filter-mode
             gsettings get mobi.phosh.shell favorites
@@ -225,7 +244,8 @@ jobs:
             echo "--- the tools the launcher and screenshot need"
             # by path: phosh and both portal daemons are in /usr/libexec, not on PATH
             for f in /usr/bin/squeekboard /usr/bin/grim /usr/bin/slurp \
-                     /usr/bin/xdg-user-dir /usr/bin/gnome-keyring-daemon \
+                     /usr/bin/screenshot /usr/bin/xdg-user-dir \
+                     /usr/bin/gnome-keyring-daemon \
                      /usr/bin/phoc /usr/libexec/phosh \
                      /usr/libexec/xdg-desktop-portal \
                      /usr/libexec/xdg-desktop-portal-phosh; do
