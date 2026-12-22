@@ -9,10 +9,12 @@
 # never appears however healthy squeekboard is.
 screen-keyboard-enabled=true
 
-[sm.puri.phosh]
+[mobi.phosh.shell]
 # Show every installed app in the drawer. The default filters by the
 # "adaptive" desktop-file tag, which almost nothing in Alpine sets, so the
-# drawer would look half empty.
+# drawer would look half empty. The schema is mobi.phosh.shell in Phosh 0.59
+# (sm.puri.phosh was the old name; a section under the old name is silently
+# ignored, which the image smoke test caught).
 app-filter-mode=[]
 favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome.TextEditor.desktop', 'firefox-esr.desktop']
 
