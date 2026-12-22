@@ -3,24 +3,75 @@ FROM --platform=linux/arm64 alpine:3.25
 # Phosh 0.59 on Alpine 3.25: the same two pieces Nura 26.12 is built from
 # (Nura is postmarketOS renamed, Alpine 3.25 + Phosh 0.59), as a rootfs a
 # container can import. Nura itself only publishes device images.
-# Phosh and the things a person actually reaches for: its own settings app, a
-# terminal, a file manager built for a phone, a browser, an editor, an image
-# viewer, a calculator, and GNOME's backgrounds so the desktop is not black.
-# Chosen for Phosh rather than for being big: gnome-console and portfolio are
-# adaptive, loupe is GNOME's touch viewer. Nothing that needs a modem, a camera
-# or a SIM is here - those would install and then do nothing.
-RUN apk add --no-cache phosh phoc squeekboard dbus dbus-x11 elogind upower \
-                       tzdata openrc ttf-dejavu \
-                       phosh-mobile-settings gnome-console portfolio \
-                       epiphany gnome-text-editor loupe gnome-calculator \
-                       gnome-backgrounds dconf
+#
+# The Nura repository is added here so the pieces that only exist there (the
+# artwork) can be installed, and it stays in the image for the user
+# afterwards. It is added *tagged* (@nura): apk only takes a package from it
+# when the package is asked for as name@nura, so Nura's device-specific
+# rebuilds (eudev, libcamera, akms, pipewire-spa-libcamera, ...) can never
+# replace the Alpine packages the rest of the image is built on. Nura 26.12
+# and this image are both Alpine 3.25, which is what makes its packages
+# installable here at all.
+ARG NURA_REPO=https://mirror.postmarketos.org/postmarketos/v26.12/aarch64
+COPY packaging/phosh/keys/build.postmarketos.org.rsa.pub /etc/apk/keys/
+RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 
-COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm /usr/local/bin/
+# Phosh and the things a person reaches for. Chosen for Phosh rather than for
+# being big: gnome-console and portfolio are adaptive, loupe is GNOME's touch
+# viewer. Nothing that needs a modem, a camera or a SIM is here - those would
+# install and then do nothing.
+#
+# The second block is what Nura's own phosh UI installs around Phosh
+# (postmarketos-ui-phosh -> postmarketos-base-ui-gnome), minus the parts that
+# need phone hardware a container does not have:
+#   xdg-desktop-portal + its phosh/gtk/wlr backends: the portals.
+#     xdg-desktop-portal-phosh ships the "phrosh" backend, which is the mobile
+#     file chooser; with no portal at all GTK apps open their own
+#     desktop-style chooser instead, and Phosh's own file handling is bypassed.
+#   xdg-user-dirs: ~/Pictures and the rest, which Phosh's screenshot writes to.
+#   gnome-keyring, gcr-ssh-agent: the secret service Phosh depends on
+#     (dbus:org.freedesktop.Secrets) and what apps store passwords in.
+#   gvfs, localsearch, thumbnailers, glycin loaders: what nautilus, the image
+#     viewer and the file chooser read files and make previews with.
+#   gnome-software + its apk backend: the store.
+#   firefox-esr + mobile-config-firefox: the browser Nura ships, set up for a
+#     phone.
+RUN apk add --no-cache \
+        phosh phoc squeekboard dbus dbus-x11 elogind upower tzdata openrc ttf-dejavu \
+        phosh-mobile-settings gnome-console portfolio \
+        epiphany gnome-text-editor loupe gnome-calculator \
+        gnome-backgrounds dconf \
+        xdg-desktop-portal xdg-desktop-portal-phosh xdg-desktop-portal-gtk \
+        xdg-desktop-portal-wlr xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
+        gnome-keyring gcr-ssh-agent gvfs localsearch \
+        glycin-loaders-all glycin-thumbnailer gst-thumbnailers \
+        gnome-bluetooth iio-sensor-proxy power-profiles-daemon \
+        gnome-software gnome-software-plugin-apk2 \
+        nautilus papers gnome-clocks gnome-calendar gnome-weather gnome-maps \
+        lollypop firefox-esr mobile-config-firefox \
+        grim slurp font-droid font-twemoji
+
+# The wallpaper set Nura ships, taken from the Nura repository itself:
+# nura-artwork-wallpapers is the artwork (/usr/share/wallpapers/nura),
+# nura-artwork-wallpapers-gnome is the gnome-background-properties entry that
+# makes it show up in the background picker, nura-artwork-icons is the logo.
+# These packages are signed with the key the 26.12 build used (pmos@local-...),
+# which is not published anywhere, so their signature cannot be checked; the
+# index they come from is signed by build.postmarketos.org.rsa.pub, which is
+# installed above and which apk verifies.
+RUN apk add --no-cache --allow-untrusted \
+        nura-artwork-wallpapers@nura nura-artwork-wallpapers-gnome@nura \
+        nura-artwork-icons@nura
+
+COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
+     packaging/phosh/screenshot /usr/local/bin/
 COPY packaging/phosh/zygone-wallpaper.png /usr/share/backgrounds/zygone.png
 COPY packaging/phosh/dconf/profile-user /etc/dconf/profile/user
 COPY packaging/phosh/dconf/00-zygone-background /etc/dconf/db/local.d/00-zygone-background
+COPY packaging/phosh/schemas/10_zygone-phosh.gschema.override /usr/share/glib-2.0/schemas/
 COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
+              /usr/local/bin/screenshot \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
  && for g in video input tty audio; do addgroup aux "$g" 2>/dev/null || true; done
 
@@ -39,12 +90,19 @@ RUN set -eux; \
 
 # gnome-backgrounds ships .jxl, which nothing here can decode, so the desktop was
 # black. A PNG and a system dconf default fix that without another loader.
-RUN dconf update
+# The schemas have to be compiled in: ours and the Nura wallpaper's are
+# overrides dropped into /usr/share/glib-2.0/schemas after the packages that
+# installed the originals, so no apk trigger has rebuilt gschemas.compiled
+# since, and without this the defaults never reach a session.
+RUN set -eux; \
+    glib-compile-schemas /usr/share/glib-2.0/schemas; \
+    dconf update
 
 # What this image holds, recorded inside it at build time and checked again
 # against the packed rootfs before anything is released.
 RUN set -eux; cd /; \
-    { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/squeekboard; do \
+    { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/squeekboard \
+               usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir; do \
         [ -x "$f" ] && sha256sum "$f"; done; } > /usr/local/share/phosh.sha256; \
     test -s /usr/local/share/phosh.sha256; cat /usr/local/share/phosh.sha256; \
     apk info -v | sort > /etc/image-packages.txt

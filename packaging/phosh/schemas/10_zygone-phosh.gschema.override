@@ -1,0 +1,22 @@
+# Defaults Phosh needs from the image, the same way Nura sets them: a
+# gschema override, not a dconf key, so they are the default for every user
+# and a person can still change them from Settings.
+
+[org.gnome.desktop.a11y.applications]
+# Phosh only shows the on-screen keyboard while this is on. Phosh's own
+# override sets it for the "Phosh" GSettings profile only, and nothing in a
+# container activates a profile, so the default stays off and the keyboard
+# never appears however healthy squeekboard is.
+screen-keyboard-enabled=true
+
+[sm.puri.phosh]
+# Show every installed app in the drawer. The default filters by the
+# "adaptive" desktop-file tag, which almost nothing in Alpine sets, so the
+# drawer would look half empty.
+app-filter-mode=[]
+favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome.TextEditor.desktop', 'firefox-esr.desktop']
+
+[org.gnome.desktop.interface]
+# Nura sets a blue accent because Phosh has no accent-colour support of its
+# own; the green default looks like a different desktop.
+accent-color='blue'

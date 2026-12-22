@@ -1,9 +1,52 @@
 #!/bin/sh
-# start-phosh - the session phoc runs: the on-screen keyboard, then Phosh.
+# start-phosh - the session phoc runs: the session services, the on-screen
+# keyboard, then Phosh.
+#
+# phoc starts this inside `dbus-run-session`, so everything exported here
+# reaches Phosh and every app Phosh starts.
 set -u
-if command -v squeekboard >/dev/null 2>&1; then
-    squeekboard >/dev/null 2>&1 &
+
+# The secret service. Phosh depends on dbus:org.freedesktop.Secrets, and apps
+# that keep a password (the browser, evolution-data-server behind Calendar)
+# fail or hang without it. On a phone a PAM login starts gnome-keyring; a
+# container has no login, so nothing does, and the name is never claimed.
+# gnome-keyring-daemon prints the environment the clients need; pass it on.
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    if keyring_env=$(gnome-keyring-daemon --start --components=secrets 2>/dev/null); then
+        for line in $keyring_env; do
+            case "$line" in
+                GNOME_KEYRING_CONTROL=*|SSH_AUTH_SOCK=*) export "$line" ;;
+            esac
+        done
+    else
+        echo "start-phosh: gnome-keyring-daemon did not start" >&2
+    fi
 fi
+
+# XDG user directories. Phosh's screenshot saves into
+# $(xdg-user-dir PICTURES)/Screenshots, and that path comes from
+# ~/.config/user-dirs.dirs, which this writes on first run. Without it
+# g_get_user_special_dir() returns nothing and the screenshot has no target.
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    xdg-user-dirs-update --force >/dev/null 2>&1 || true
+fi
+
+# The on-screen keyboard. Phosh shows it when a text field is focused and
+# sm.puri.OSK0 is owned on the session bus; squeekboard is the process that
+# owns it. Keep it alive: if it exits once, the keyboard is gone for the rest
+# of the session and Phosh has no way to bring it back.
+if command -v squeekboard >/dev/null 2>&1; then
+    (
+        while :; do
+            squeekboard
+            echo "start-phosh: squeekboard exited ($?), restarting" >&2
+            sleep 2
+        done
+    ) >/tmp/squeekboard.log 2>&1 &
+else
+    echo "start-phosh: squeekboard is not installed; no on-screen keyboard" >&2
+fi
+
 for p in /usr/libexec/phosh /usr/bin/phosh; do
     [ -x "$p" ] && exec "$p" --unlocked
 done

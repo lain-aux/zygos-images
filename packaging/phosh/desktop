@@ -5,12 +5,17 @@
 # WLR_BACKENDS=wayland it nests inside zygone's socket instead of taking the
 # phone's own display. This is the recipe zygone's own docs give for Phosh.
 set -u
+no_phoc_ini=
 case "${1:-}" in
     -h|--help)
-        echo "desktop            Phosh on zygone's socket"
-        echo "desktop --soft     the same, forcing the CPU renderer (default)"
-        echo "desktop-fix-shm    make /dev/shm a real tmpfs (as root, once)"
+        echo "desktop              Phosh on zygone's socket"
+        echo "desktop --soft       the same, forcing the CPU renderer (default)"
+        echo "desktop --no-phoc-ini  skip phosh's phoc.ini (desktop-sized output)"
+        echo "screenshot           save a PNG of the desktop to ~/Pictures/Screenshots"
+        echo "desktop-fix-shm      make /dev/shm a real tmpfs (as root, once)"
         exit 0 ;;
+    --no-phoc-ini)
+        no_phoc_ini=1 ;;
 esac
 
 if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
@@ -60,6 +65,17 @@ if [ ! -S "$sock" ]; then
     exit 1
 fi
 
+# The desktop name. Portals pick their backend from it: with
+# XDG_CURRENT_DESKTOP=Phosh, xdg-desktop-portal reads
+# /usr/share/xdg-desktop-portal/phosh-portals.conf, which routes the file
+# chooser to the phosh ("phrosh") backend - the mobile one - and the secret
+# service to gnome-keyring. Without it the generic defaults are used and the
+# file chooser falls through to the desktop-style GTK one. phosh's own
+# session sets these from its .desktop file; nothing else here does.
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Phosh:GNOME}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-phosh}"
+export XDG_SESSION_TYPE=wayland
+
 # The system bus, elogind, UPower and polkit are init's job now: the image
 # enables them in OpenRC's default runlevel. What is left here is the session.
 # Phosh does not need Xwayland, and in a container it cannot have it: Xwayland
@@ -79,6 +95,12 @@ fi
 # ignored by this build). With it, the loader runs in-process.
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
+# WebKit (Epiphany) has the same problem with its own bubblewrap sandbox, and
+# dies at startup without the switch. Two names because the variable was
+# renamed: 2.42+ reads the first, older builds the second.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
+export WEBKIT_FORCE_SANDBOX="${WEBKIT_FORCE_SANDBOX:-0}"
+
 # GTK4's default renderer wants GL, and with no GPU under it GTK4 apps die with
 # "lost connection to rendering server" while Phosh reports their startup timed
 # out. cairo draws them on the CPU, which is all this container has.
@@ -89,5 +111,17 @@ export WLR_BACKENDS=wayland
 export WLR_RENDERER="${WLR_RENDERER:-pixman}"
 export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
 
-echo "desktop: Phosh on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR"
+# Phosh's own phoc.ini gives the nested output a phone's geometry
+# ([output:WL-1] mode = 360x720), which is what makes Phosh lay out a phone:
+# windows maximised inside the work area, the home bar along the bottom of it.
+# Without it the nested output takes the size of zygone's surface, Phosh lays
+# out a desktop, and a window can sit over the home bar. `--no-phoc-ini` skips
+# it if zygone's scaling makes the geometry look wrong.
+phoc_ini=/usr/share/phosh/phoc.ini
+[ -n "$no_phoc_ini" ] && phoc_ini=
+
+echo "desktop: Phosh on $WAYLAND_DISPLAY, runtime $XDG_RUNTIME_DIR${phoc_ini:+, config $phoc_ini}"
+if [ -n "$phoc_ini" ] && [ -f "$phoc_ini" ]; then
+    exec dbus-run-session -- phoc -S --no-xwayland -C "$phoc_ini" -E start-phosh
+fi
 exec dbus-run-session -- phoc -S --no-xwayland -E start-phosh

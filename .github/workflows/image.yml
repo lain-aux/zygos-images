@@ -143,12 +143,18 @@ jobs:
           rm -rf verify && mkdir verify
           tar -xJf "out/$IMAGE_PHOSH" -C verify \
             usr/local/share/phosh.sha256 usr/local/bin/desktop usr/local/bin/start-phosh \
-            etc/image-packages.txt
+            usr/local/bin/screenshot etc/image-packages.txt etc/apk/repositories \
+            usr/share/xdg-desktop-portal/phosh-portals.conf \
+            usr/share/xdg-desktop-portal/portals/phrosh.portal \
+            usr/share/gnome-background-properties/nura-gnome.xml \
+            usr/share/wallpapers/nura/contents/images/2000x2000.png \
+            usr/share/glib-2.0/schemas/gschemas.compiled \
+            etc/apk/keys/build.postmarketos.org.rsa.pub
           for f in $(awk '{print $2}' verify/usr/local/share/phosh.sha256); do
             tar -xJf "out/$IMAGE_PHOSH" -C verify "$f"
           done
           ( cd verify && sha256sum -c usr/local/share/phosh.sha256 )
-          for f in desktop start-phosh; do
+          for f in desktop start-phosh screenshot; do
             test "$(sha256sum "packaging/phosh/$f" | cut -d' ' -f1)" = \
                  "$(sha256sum "verify/usr/local/bin/$f" | cut -d' ' -f1)" \
               || { echo "the image does not hold the $f we wrote"; exit 1; }
@@ -159,9 +165,57 @@ jobs:
             || { echo "the image has no phoc"; exit 1; }
           grep -q '^squeekboard-' verify/etc/image-packages.txt \
             || { echo "the image has no on-screen keyboard"; exit 1; }
+          # What Nura's own phosh UI brings and a bare Alpine phosh image lacks.
+          for p in xdg-desktop-portal- xdg-desktop-portal-phosh- xdg-desktop-portal-gtk- \
+                   xdg-user-dirs- gnome-keyring- gnome-software- gnome-software-plugin-apk2- \
+                   nautilus- gvfs- grim- firefox-esr- nura-artwork-wallpapers- \
+                   nura-artwork-wallpapers-gnome-; do
+            grep -q "^$p" verify/etc/image-packages.txt \
+              || { echo "the image has no $p"; exit 1; }
+          done
+          # The portal config that routes the file chooser to phosh's own backend.
+          grep -q 'default=phrosh' verify/usr/share/xdg-desktop-portal/phosh-portals.conf \
+            || { echo "phosh-portals.conf does not prefer the phosh portal"; exit 1; }
+          grep -q 'FileChooser' verify/usr/share/xdg-desktop-portal/portals/phrosh.portal \
+            || { echo "the phrosh portal has no file chooser"; exit 1; }
+          # The Nura wallpapers, from the Nura repository.
+          test -s verify/usr/share/wallpapers/nura/contents/images/2000x2000.png \
+            || { echo "the image has no Nura wallpaper"; exit 1; }
+          test -s verify/usr/share/gnome-background-properties/nura-gnome.xml \
+            || { echo "the Nura wallpaper is not in the background picker"; exit 1; }
+          grep -q '@nura' verify/etc/apk/repositories \
+            || { echo "the Nura repository is not configured"; exit 1; }
+          test -s verify/usr/share/glib-2.0/schemas/gschemas.compiled \
+            || { echo "the image has no compiled schemas"; exit 1; }
           # aarch64, not whatever the runner happens to be
           od -An -tx1 -j18 -N2 verify/usr/bin/phoc | tr -d ' \n' | grep -qx 'b700' \
             || { echo "phoc in the image is not aarch64"; exit 1; }
+
+      # Files in the right places are not a desktop. Run the image and ask the
+      # settings it will boot with.
+      - name: Smoke test the image
+        run: |
+          set -eux
+          xz -dc "out/$IMAGE_PHOSH" | docker import --platform linux/arm64 - phosh-smoke
+          docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
+            set -e
+            echo "--- on-screen keyboard default"
+            gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled
+            test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
+            echo "--- phosh drawer"
+            gsettings get sm.puri.phosh app-filter-mode
+            gsettings get sm.puri.phosh favorites
+            echo "--- portals"
+            ls /usr/share/xdg-desktop-portal/portals/
+            test -x /usr/libexec/xdg-desktop-portal-phosh
+            echo "--- the tools the launcher and screenshot need"
+            for b in squeekboard grim slurp xdg-user-dir xdg-desktop-portal \
+                     gnome-keyring-daemon phosh phoc; do command -v $b; done
+            echo "--- user dirs"
+            xdg-user-dir PICTURES || true
+            echo "--- nura wallpaper"
+            ls -l /usr/share/wallpapers/nura/contents/images/
+          '
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,40 @@
+#!/bin/sh
+# screenshot - save a PNG of the running desktop with grim.
+#
+# phoc draws on its own Wayland socket inside the container; WAYLAND_DISPLAY
+# is zygone's outer socket, so grim cannot be pointed at $WAYLAND_DISPLAY.
+# Find phoc's socket instead of guessing its name: zygone's is known, the
+# others in the runtime directory are candidates, and grim says which one
+# works.
+set -u
+region=
+case "${1:-}" in
+    -h|--help)
+        echo "screenshot            save the whole desktop to ~/Pictures/Screenshots"
+        echo "screenshot -r         pick a region with slurp first"
+        exit 0 ;;
+    -r|--region)
+        region=1 ;;
+esac
+
+out_dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
+[ -n "${out_dir:-}" ] || out_dir="$HOME/Pictures"
+mkdir -p "$out_dir/Screenshots" || exit 1
+out="$out_dir/Screenshots/screenshot-$(date +%Y%m%d-%H%M%S).png"
+
+rt=${XDG_RUNTIME_DIR:-/tmp/xdg-$(id -u)}
+outer=${WAYLAND_DISPLAY:-}
+for s in "$rt"/wayland-*; do
+    [ -S "$s" ] || continue
+    name=${s##*/}
+    [ "$name" = "$outer" ] && continue
+    if [ -n "$region" ] && command -v slurp >/dev/null 2>&1; then
+        geom=$(WAYLAND_DISPLAY=$name slurp 2>/dev/null) || continue
+        [ -n "$geom" ] || continue
+        WAYLAND_DISPLAY=$name grim -g "$geom" -t png "$out" 2>/dev/null && { echo "saved $out"; exit 0; }
+    else
+        WAYLAND_DISPLAY=$name grim -t png "$out" 2>/dev/null && { echo "saved $out"; exit 0; }
+    fi
+done
+echo "screenshot: no phoc socket in $rt - is the desktop running?" >&2
+exit 1
