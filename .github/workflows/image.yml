@@ -110,7 +110,17 @@ jobs:
             || { echo "the binary in the image has no backend switch"; exit 1; }
           ls -l verify/usr/bin/pshellmaterial
 
+      # The image goes to the release itself, so publishing never depends on
+      # artifact storage. action-gh-release updates the release for this tag if
+      # another job has already created it.
+      - name: Attach the image to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/${{ env.IMAGE_PSHELL }}
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: image-pshellmaterial
           # Build byproducts, not deliverables: the release carries the images.
@@ -207,8 +217,8 @@ jobs:
             gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled
             test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
             echo "--- phosh drawer"
-            gsettings get sm.puri.phosh app-filter-mode
-            gsettings get sm.puri.phosh favorites
+            gsettings get mobi.phosh.shell app-filter-mode
+            gsettings get mobi.phosh.shell favorites
             echo "--- portals"
             ls /usr/share/xdg-desktop-portal/portals/
             test -x /usr/libexec/xdg-desktop-portal-phosh
@@ -221,7 +231,17 @@ jobs:
             ls -l /usr/share/wallpapers/nura/contents/images/
           '
 
+      # The image goes to the release itself, so publishing never depends on
+      # artifact storage. action-gh-release updates the release for this tag if
+      # another job has already created it.
+      - name: Attach the image to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/${{ env.IMAGE_PHOSH }}
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: image-phosh
           # Build byproducts, not deliverables: the release carries the images.
@@ -290,7 +310,17 @@ jobs:
             || { echo "the shell in the image is not aarch64"; exit 1; }
           ls -l verify/usr/local/bin/ztmetro
 
+      # The image goes to the release itself, so publishing never depends on
+      # artifact storage. action-gh-release updates the release for this tag if
+      # another job has already created it.
+      - name: Attach the image to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/${{ env.IMAGE_ZTMETRO }}
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: image-ztmetro
           # Build byproducts, not deliverables: the release carries the images.
@@ -299,20 +329,27 @@ jobs:
           retention-days: 1
           path: out/${{ env.IMAGE_ZTMETRO }}
 
+  # The images attach themselves to the release, so a release no longer
+  # depends on artifact storage - that ran out and blocked every release.
+  # This job only writes the checksums, once all three images are attached.
   release:
     needs: [pshellmaterial, phosh, ztmetro]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: image-*
-          merge-multiple: true
-          path: assets
-      - name: Checksums
-        run: cd assets && ls -l && sha256sum *.tar.xz > SHA256SUMS && cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            assets/*.tar.xz
-            assets/SHA256SUMS
+      - name: Checksums over the attached images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir -p assets
+          gh release download "${GITHUB_REF_NAME}" --dir assets \
+            --pattern '*.tar.xz' --repo "${GITHUB_REPOSITORY}"
+          cd assets
+          ls -l
+          sha256sum *.tar.xz > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "${GITHUB_REF_NAME}" SHA256SUMS \
+            --clobber --repo "${GITHUB_REPOSITORY}"
