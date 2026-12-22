@@ -113,6 +113,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: image-pshellmaterial
+          # Build byproducts, not deliverables: the release carries the images.
+          # They used to pile up until the repository hit its artifact quota
+          # and every upload failed, which is what stopped the last release.
+          retention-days: 1
           path: out/${{ env.IMAGE_PSHELL }}
 
   # Phosh: Alpine 3.25 + Phosh 0.59 + phoc, the stack Nura 26.12 is made of.
@@ -220,6 +224,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: image-phosh
+          # Build byproducts, not deliverables: the release carries the images.
+          # They used to pile up until the repository hit its artifact quota
+          # and every upload failed, which is what stopped the last release.
+          retention-days: 1
           path: out/${{ env.IMAGE_PHOSH }}
 
   # ztOS's shell, ztMETRO, built from source on aarch64 Arch Linux ARM.
@@ -285,6 +293,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: image-ztmetro
+          # Build byproducts, not deliverables: the release carries the images.
+          # They used to pile up until the repository hit its artifact quota
+          # and every upload failed, which is what stopped the last release.
+          retention-days: 1
           path: out/${{ env.IMAGE_ZTMETRO }}
 
   release:
