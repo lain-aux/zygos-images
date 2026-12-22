@@ -106,6 +106,21 @@ export WEBKIT_FORCE_SANDBOX="${WEBKIT_FORCE_SANDBOX:-0}"
 # out. cairo draws them on the CPU, which is all this container has.
 export GSK_RENDERER=cairo
 
+# zygone can hand GL over to the phone's GPU through a virgl socket, and when it
+# does it exports GALLIUM_DRIVER=virpipe (that file is sourced above). Mesa's
+# virpipe driver does not fall back if it cannot reach that socket: it prints
+# "lost connection to rendering server on 8 read -1 22" and calls abort(), so
+# every app that touches GL dies, which is what GNOME Mobile Settings did.
+# Keep virpipe only when the socket is really there; otherwise let Mesa use its
+# software driver, which is what this container has anyway.
+if [ "${GALLIUM_DRIVER:-}" = virpipe ]; then
+    virgl_sock="${VTEST_SOCKET_NAME:-/tmp/.virgl_test}"
+    if [ ! -S "$virgl_sock" ]; then
+        unset GALLIUM_DRIVER
+        export LIBGL_ALWAYS_SOFTWARE=1
+    fi
+fi
+
 # No GPU inside the container: zygone hands over a socket, not a render node.
 export WLR_BACKENDS=wayland
 export WLR_RENDERER="${WLR_RENDERER:-pixman}"
