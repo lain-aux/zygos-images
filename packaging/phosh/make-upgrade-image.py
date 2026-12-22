@@ -89,6 +89,17 @@ chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/sessi
 glib-compile-schemas /usr/share/glib-2.0/schemas
 dconf update
 
+# A schema default is only a default: a value already written into a user's
+# dconf wins over it, and the desktop's own user has one for the keyboard
+# completion switch from when it was turned off by hand. Set it for that user
+# too, so a container that has been running since before this build ends up in
+# the same state as a fresh one.
+if command -v su >/dev/null 2>&1 && id aux >/dev/null 2>&1; then
+    say "turning off keyboard completion for aux"
+    su -c 'gsettings set mobi.phosh.osk completion-mode "[]"' aux >/dev/null 2>&1 \
+        || say "upgrade-image: could not set completion-mode for aux; do it from the session"
+fi
+
 # --- services ---------------------------------------------------------------
 say "== services"
 if [ -x /etc/init.d/apk-polkit-server ]; then
