@@ -12,7 +12,7 @@ FROM --platform=linux/arm64 alpine:3.25
 # replace the Alpine packages the rest of the image is built on. Nura 26.12
 # and this image are both Alpine 3.25, which is what makes its packages
 # installable here at all.
-ARG NURA_REPO=https://mirror.postmarketos.org/postmarketos/v26.12/aarch64
+ARG NURA_REPO=https://mirror.postmarketos.org/postmarketos/v26.12
 COPY packaging/phosh/keys/build.postmarketos.org.rsa.pub /etc/apk/keys/
 RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 
