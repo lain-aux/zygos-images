@@ -188,8 +188,12 @@ jobs:
             || { echo "the image has no Phosh 0.59"; exit 1; }
           grep -q '^phoc-' verify/etc/image-packages.txt \
             || { echo "the image has no phoc"; exit 1; }
-          grep -q '^squeekboard-' verify/etc/image-packages.txt \
+          # phosh 0.59's on-screen keyboard is stevia (squeekboard is the
+          # legacy one); Mobile Settings' OSK panel reads stevia's data too.
+          grep -q '^stevia-' verify/etc/image-packages.txt \
             || { echo "the image has no on-screen keyboard"; exit 1; }
+          grep -q '^phosh-osk-data-en-' verify/etc/image-packages.txt \
+            || { echo "the image has no OSK completion data"; exit 1; }
           # What Nura's own phosh UI brings and a bare Alpine phosh image lacks.
           for p in xdg-desktop-portal- xdg-desktop-portal-phosh- xdg-desktop-portal-gtk- \
                    xdg-user-dirs- gnome-keyring- gnome-software- gnome-software-plugin-apk2- \
@@ -243,7 +247,7 @@ jobs:
             test -x /usr/libexec/xdg-desktop-portal-phosh
             echo "--- the tools the launcher and screenshot need"
             # by path: phosh and both portal daemons are in /usr/libexec, not on PATH
-            for f in /usr/bin/squeekboard /usr/bin/grim /usr/bin/slurp \
+            for f in /usr/bin/phosh-osk-stevia /usr/bin/grim /usr/bin/slurp \
                      /usr/bin/screenshot /usr/bin/xdg-user-dir \
                      /usr/bin/gnome-keyring-daemon \
                      /usr/bin/phoc /usr/libexec/phosh \
@@ -256,6 +260,18 @@ jobs:
             echo "--- nura wallpaper"
             ls -l /usr/share/wallpapers/nura/contents/images/
           '
+
+      # Files in the right places are not a session either. Start the image's
+      # own session headless - same launcher, same phoc.ini, only wlroots'
+      # headless backend instead of zygone's socket - and open the things a
+      # person opens: the on-screen keyboard has to own sm.puri.OSK0, Mobile
+      # Settings has to launch, and the screenshot command has to write a file.
+      - name: The session comes up, with the keyboard and the settings app
+        run: |
+          set -eux
+          xz -dc "out/$IMAGE_PHOSH" | docker import --platform linux/arm64 - phosh-session
+          docker run --rm --platform linux/arm64 \
+            --entrypoint /usr/local/bin/session-test phosh-session
 
       # The image goes to the release itself, so publishing never depends on
       # artifact storage. action-gh-release updates the release for this tag if

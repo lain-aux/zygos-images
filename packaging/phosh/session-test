@@ -1,0 +1,65 @@
+#!/bin/sh
+# session-test - start the image's own session headless and check that what a
+# person actually opens comes up. Run inside the image, as root, in CI.
+#
+# It is the same launcher and the same phoc.ini the phone uses, only with
+# wlroots' headless backend instead of zygone's socket, so a failure here is a
+# failure on the phone too.
+set -u
+
+export XDG_RUNTIME_DIR=/tmp/xdg-session-test
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+export GSK_RENDERER=cairo
+export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_DESKTOP=phosh XDG_SESSION_TYPE=wayland
+export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+# Mobile Settings talks to the system bus (sensor panel); without one it
+# segfaults, which is not something a user should ever see.
+mkdir -p /run/dbus
+[ -s /etc/machine-id ] || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+dbus-daemon --system --fork 2>/dev/null || echo "session-test: system bus did not start"
+
+fail() {
+    echo "session-test: $*" >&2
+    exit 1
+}
+
+dbus-run-session -- sh -c '
+    phoc -S --no-xwayland -C /usr/share/phosh/phoc.ini -E /usr/local/bin/start-phosh &
+    sleep 30
+
+    # The on-screen keyboard owns sm.puri.OSK0; phosh only shows it when a text
+    # field is focused and that name is taken.
+    if dbus-send --session --dest=org.freedesktop.DBus --type=method_call \
+            --print-reply / org.freedesktop.DBus.GetNameOwner \
+            string:sm.puri.OSK0 >/dev/null 2>&1; then
+        echo "session-test: on-screen keyboard owns sm.puri.OSK0"
+    else
+        echo "session-test: no on-screen keyboard on the session bus" >&2
+        exit 1
+    fi
+
+    # Mobile Settings is the app a person uses to change half of these
+    # behaviours; it has to launch.
+    phosh-mobile-settings &
+    ms=$!
+    sleep 20
+    if kill -0 "$ms" 2>/dev/null; then
+        echo "session-test: phosh-mobile-settings is up"
+        kill "$ms"
+    else
+        wait "$ms"
+        echo "session-test: phosh-mobile-settings exited with $?" >&2
+        exit 1
+    fi
+
+    # A screenshot through the command, not a portal.
+    /usr/bin/screenshot /tmp/session-test.png || exit 1
+    test -s /tmp/session-test.png || exit 1
+    echo "session-test: screenshot wrote a file"
+    kill %1 2>/dev/null
+' || fail "the headless session did not come up"
+
+echo "session-test: ok"

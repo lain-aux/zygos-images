@@ -43,7 +43,7 @@ RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 #   firefox-esr + mobile-config-firefox: the browser Nura ships, set up for a
 #     phone.
 RUN apk add --no-cache \
-        phosh phoc squeekboard dbus dbus-x11 elogind upower tzdata openrc ttf-dejavu \
+        phosh phoc stevia stevia-lang phosh-osk-data-en dbus dbus-x11 elogind upower tzdata openrc ttf-dejavu \
         phosh-mobile-settings gnome-console portfolio \
         epiphany gnome-text-editor loupe gnome-calculator \
         gnome-backgrounds dconf \
@@ -70,7 +70,7 @@ RUN apk add --no-cache --allow-untrusted \
         nura-artwork-icons@nura
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
-     /usr/local/bin/
+     packaging/phosh/session-test /usr/local/bin/
 # screenshot is a plain command, so it lives where commands live.
 COPY packaging/phosh/screenshot /usr/bin/screenshot
 COPY packaging/phosh/zygone-wallpaper.png /usr/share/backgrounds/zygone.png
@@ -79,7 +79,7 @@ COPY packaging/phosh/dconf/00-zygone-background /etc/dconf/db/local.d/00-zygone-
 COPY packaging/phosh/schemas/10_zygone-phosh.gschema.override /usr/share/glib-2.0/schemas/
 COPY packaging/common/zygoned-shm packaging/common/upowerd /usr/local/bin/
 RUN chmod 755 /usr/local/bin/desktop /usr/local/bin/start-phosh /usr/local/bin/desktop-fix-shm \
-              /usr/bin/screenshot \
+              /usr/local/bin/session-test /usr/bin/screenshot \
  && adduser -D -s /bin/sh aux && echo 'aux:aux' | chpasswd \
  && for g in video input tty audio; do addgroup aux "$g" 2>/dev/null || true; done
 
@@ -109,7 +109,7 @@ RUN set -eux; \
 # What this image holds, recorded inside it at build time and checked again
 # against the packed rootfs before anything is released.
 RUN set -eux; cd /; \
-    { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/squeekboard \
+    { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/phosh-osk-stevia \
                usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir \
                usr/bin/screenshot; do \
         [ -x "$f" ] && sha256sum "$f"; done; } > /usr/local/share/phosh.sha256; \

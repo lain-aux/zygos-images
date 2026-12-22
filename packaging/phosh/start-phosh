@@ -32,19 +32,28 @@ if command -v xdg-user-dirs-update >/dev/null 2>&1; then
 fi
 
 # The on-screen keyboard. Phosh shows it when a text field is focused and
-# sm.puri.OSK0 is owned on the session bus; squeekboard is the process that
-# owns it. Keep it alive: if it exits once, the keyboard is gone for the rest
-# of the session and Phosh has no way to bring it back.
-if command -v squeekboard >/dev/null 2>&1; then
+# sm.puri.OSK0 is owned on the session bus, and the process that owns it has to
+# keep running: if it exits once, the keyboard is gone for the rest of the
+# session and Phosh has no way to bring it back.
+#
+# Phosh 0.59's keyboard is stevia (phosh-osk-stevia). squeekboard is the older
+# one and is only a fallback: stevia is what phosh-mobile-settings reads its
+# layouts and shortcuts from, so on an image with both, squeekboard would give
+# a keyboard that the settings app cannot configure.
+osk=
+for c in phosh-osk-stevia squeekboard; do
+    if command -v "$c" >/dev/null 2>&1; then osk=$c; break; fi
+done
+if [ -n "$osk" ]; then
     (
         while :; do
-            squeekboard
-            echo "start-phosh: squeekboard exited ($?), restarting" >&2
+            "$osk"
+            echo "start-phosh: $osk exited ($?), restarting" >&2
             sleep 2
         done
-    ) >/tmp/squeekboard.log 2>&1 &
+    ) >"/tmp/$osk.log" 2>&1 &
 else
-    echo "start-phosh: squeekboard is not installed; no on-screen keyboard" >&2
+    echo "start-phosh: no on-screen keyboard installed" >&2
 fi
 
 for p in /usr/libexec/phosh /usr/bin/phosh; do
