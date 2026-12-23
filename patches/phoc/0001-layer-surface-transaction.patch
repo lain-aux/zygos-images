@@ -1,0 +1,59 @@
+diff --git a/src/layer-surface.c b/src/layer-surface.c
+index 1398019..6883350 100644
+--- a/src/layer-surface.c
++++ b/src/layer-surface.c
+@@ -371,6 +371,22 @@ phoc_layer_surface_drop_child_surfaces (PhocLayerSurface *self)
+ }
+ 
+ 
++/* A surface that joined a layout transaction and then goes away or unmaps
++ * without acking the configure leaves the transaction waiting for a commit
++ * that will never come, so phoc applies the layout on the three second
++ * timeout instead of when the surfaces on screen have committed. Release the
++ * slot here instead of waiting for the timer. */
++static void
++release_pending_configure (PhocLayerSurface *self)
++{
++  if (!self->pending_serial)
++    return;
++
++  self->pending_serial = 0;
++  phoc_layout_transaction_notify_layer_configured (phoc_layout_transaction_get_default ());
++}
++
++
+ static void
+ handle_unmap (struct wl_listener *listener, void *data)
+ {
+@@ -378,6 +394,7 @@ handle_unmap (struct wl_listener *listener, void *data)
+   PhocLayerSurface *self = wl_container_of (listener, self, unmap);
+   PhocOutput *output = phoc_layer_surface_get_output (self);
+ 
++  release_pending_configure (self);
+   self->mapped = false;
+ 
+   wl_list_remove (&self->new_subsurface.link);
+@@ -399,6 +416,8 @@ handle_destroy (struct wl_listener *listener, void *data)
+ {
+   PhocLayerSurface *self = wl_container_of (listener, self, destroy);
+ 
++  release_pending_configure (self);
++
+   /* Emit this before dropping the last ref so reference holders can react
+    * while the object is still alive. */
+   g_signal_emit (self, signals[SIGNAL_DESTROY], 0);
+@@ -737,8 +756,12 @@ phoc_layer_surface_send_configure (PhocLayerSurface *self)
+   guint32 pending_serial;
+   g_assert (PHOC_IS_LAYER_SURFACE (self));
+ 
+-  /* We're not part of a transaction yet but need to */
+-  if (!self->pending_serial)
++  /* Only a surface that is on screen is part of the layout, so only that one
++   * may hold the transaction open. An unmapped surface can sit on a configure
++   * for as long as it likes - the on-screen keyboard does exactly that until
++   * it is shown - and counting it would make phoc give up and apply the
++   * layout on the timeout instead of on the commits that matter. */
++  if (self->mapped && !self->pending_serial)
+     phoc_layout_transaction_add_layer_dirty (phoc_layout_transaction_get_default ());
+ 
+   pending_serial = wlr_layer_surface_v1_configure (self->layer_surface,

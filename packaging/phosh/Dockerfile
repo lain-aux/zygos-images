@@ -1,3 +1,43 @@
+# phoc, built from source so our patches ride in it. The packaged phoc is the
+# same upstream release; the difference is two fixes we carry:
+#   0001 - a layer surface that joins a layout transaction and then goes away
+#          without acking leaves phoc waiting for a commit that never comes, so
+#          it applies the layout on a three second timeout instead. The
+#          on-screen keyboard does exactly that while it is not shown.
+#   0002 - a fullscreen request in a window's first commit is not a user
+#          decision, and honouring it hides the top panel and the home bar,
+#          which on a phone is the only way back to the desktop. Those are
+#          ignored; a request from a mapped, focused window still works.
+#
+# The version is pinned, and the final stage refuses to build if the Alpine
+# package it replaces is not that version, so a phoc bump is a deliberate
+# change here rather than a silent mismatch.
+ARG PHOC_VERSION=0.59.0
+
+FROM --platform=linux/arm64 alpine:3.25 AS phoc
+ARG PHOC_VERSION
+RUN apk add --no-cache build-base meson ninja git curl tar xz \
+        glib-dev gtk+3.0-dev wlroots0.20-dev wayland-dev wayland-protocols \
+        libinput-dev libdrm-dev mesa-dev pixman-dev libxkbcommon-dev \
+        gnome-desktop-dev gsettings-desktop-schemas-dev gmobile-dev eudev-dev
+COPY patches/phoc/ /patches/
+COPY packaging/phosh/tools/fs-at-map.c /tmp/fs-at-map.c
+RUN set -eux; \
+    curl -fsSL "https://gitlab.gnome.org/World/Phosh/phoc/-/archive/v${PHOC_VERSION}/phoc-v${PHOC_VERSION}.tar.xz" \
+        -o /tmp/phoc.tar.xz; \
+    tar -C /tmp -xf /tmp/phoc.tar.xz; \
+    cd "/tmp/phoc-v${PHOC_VERSION}"; \
+    for p in /patches/*.patch; do echo "applying $p"; patch -p1 < "$p"; done; \
+    meson setup build --prefix=/usr -Dtests=false -Dgtk_doc=false -Dembed-wlroots=disabled; \
+    ninja -C build; \
+    DESTDIR=/phoc ninja -C build install
+# The smoke test needs a client that asks for fullscreen before it maps.
+RUN set -eux; \
+    cd /tmp; \
+    wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h; \
+    wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.c; \
+    cc -O2 -o /fs-at-map fs-at-map.c xdg-shell-protocol.c -lwayland-client
+
 FROM --platform=linux/arm64 alpine:3.25
 
 # Phosh 0.59 on Alpine 3.25: the same two pieces Nura 26.12 is built from
@@ -74,6 +114,16 @@ RUN apk add --no-cache \
 RUN apk add --no-cache --allow-untrusted \
         nura-artwork-wallpapers@nura nura-artwork-wallpapers-gnome@nura \
         nura-artwork-icons@nura
+
+# Our phoc replaces the packaged one. The guard makes a phoc version bump fail
+# here instead of shipping a patched binary that no longer matches the rest.
+ARG PHOC_VERSION=0.59.0
+RUN set -eux; \
+    installed="$(apk info -v phoc | head -1 | sed 's/^phoc-//; s/-r[0-9]*$//')"; \
+    echo "packaged phoc ${installed}, our patches are against ${PHOC_VERSION}"; \
+    test "${installed}" = "${PHOC_VERSION}"
+COPY --from=phoc /phoc/ /
+COPY --from=phoc /fs-at-map /usr/local/bin/fs-at-map
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
      packaging/phosh/session-test /usr/local/bin/

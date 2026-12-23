@@ -226,6 +226,47 @@ jobs:
 
       # Files in the right places are not a desktop. Run the image and ask the
       # settings it will boot with.
+      - name: The session proves the phoc patches
+        # A picture alone would not settle it: the assertion is that a window
+        # which asks for fullscreen in its first commit does NOT end up
+        # fullscreen, so the top panel and the home bar stay on screen. phosh
+        # reports that as a toplevel state, which is what this reads. It also
+        # fails if a layout transaction gives up on its three second timeout,
+        # which is the other patch in the same build.
+        run: |
+          set -eux
+          docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
+            set -eux
+            export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+            export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+            export GSK_RENDERER=cairo GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+            export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland
+            export G_MESSAGES_DEBUG=phoc-layout-transaction
+            dbus-daemon --session --fork --print-address > /tmp/bus
+            export DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/bus)"
+            phoc -S --no-xwayland -E /usr/local/bin/start-phosh > /tmp/session.log 2>&1 &
+            sleep 40
+            export WAYLAND_DISPLAY=wayland-0
+            gdbus call --session --dest mobi.phosh.Shell.DebugControl --object-path /mobi/phosh/Shell/DebugControl --method org.freedesktop.DBus.Properties.Set mobi.phosh.Shell.DebugControl LogDomains "<[\x27phosh-toplevel\x27]>" || true
+            /usr/local/bin/fs-at-map > /tmp/fs-at-map.log 2>&1 &
+            sleep 8
+            echo "--- what phosh was told about the window"
+            grep "has state" /tmp/session.log || true
+            if grep -q "has state 3" /tmp/session.log; then
+              echo "FAIL: a window that asked for fullscreen at map time went fullscreen"
+              exit 1
+            fi
+            grep -q "has state 0" /tmp/session.log || { echo "FAIL: the window was not maximized"; exit 1; }
+            echo "--- layout transaction"
+            if grep -q "Timeout (3000ms) expired" /tmp/session.log; then
+              echo "FAIL: a layout transaction gave up on the timeout"
+              exit 1
+            fi
+            grim -t png /tmp/phoc-patches.png
+            ls -l /tmp/phoc-patches.png
+            echo "phoc patches: ok"
+          '
+
       - name: Smoke test the image
         run: |
           set -eux

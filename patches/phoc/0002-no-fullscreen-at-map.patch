@@ -1,0 +1,28 @@
+diff --git a/src/xdg-toplevel.c b/src/xdg-toplevel.c
+index b16a480..7a9b8af 100644
+--- a/src/xdg-toplevel.c
++++ b/src/xdg-toplevel.c
+@@ -445,9 +445,20 @@ handle_surface_commit (struct wl_listener *listener, void *data)
+     if (self->xdg_toplevel->requested.fullscreen_output)
+       output = PHOC_OUTPUT (self->xdg_toplevel->requested.fullscreen_output->data);
+ 
+-    phoc_view_set_fullscreen (PHOC_VIEW (self),
+-                              self->xdg_toplevel->requested.fullscreen,
+-                              output);
++    /* A fullscreen request in the initial commit is not a user decision: the
++     * window has not been drawn yet and nobody has tapped anything. On a phone
++     * the top panel and the home bar are the only way back to the rest of the
++     * desktop, and fullscreen hides both, so an app that starts fullscreen
++     * leaves the user stuck with no handle and no way to switch apps. Leave it
++     * to auto-maximize instead; a request that arrives later, on a mapped and
++     * focused window, is a real user action and is still honoured. */
++    if (phoc_view_is_mapped (PHOC_VIEW (self)))
++      phoc_view_set_fullscreen (PHOC_VIEW (self),
++                                self->xdg_toplevel->requested.fullscreen,
++                                output);
++    else
++      g_debug ("Ignoring fullscreen request from '%s': window is not mapped yet",
++               self->xdg_toplevel->title ?: "unnamed");
+     phoc_view_auto_maximize (PHOC_VIEW (self));
+     view_set_title (PHOC_VIEW (self), self->xdg_toplevel->title);
+     /* We don't do window menus or minimize */
