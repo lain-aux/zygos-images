@@ -349,6 +349,21 @@ jobs:
       # The image goes to the release itself, so publishing never depends on
       # artifact storage. action-gh-release updates the release for this tag if
       # another job has already created it.
+      # The patched phoc on its own, for a container somebody already has: drop
+      # it over /usr/bin/phoc and restart the desktop, no image import. It comes
+      # from the same image the gate above just proved, so what ships is what
+      # was tested, and this step runs after the gate, so a failing gate means
+      # no binary is published at all.
+      - name: Take the patched phoc out of the image
+        run: |
+          set -eux
+          docker create --platform linux/arm64 --name phocbin phosh-smoke
+          docker cp phocbin:/usr/bin/phoc "out/phoc-0.59.0-patched-aarch64"
+          docker rm phocbin
+          file "out/phoc-0.59.0-patched-aarch64"
+          sha256sum "out/phoc-0.59.0-patched-aarch64" | cut -d' ' -f1 > "out/phoc-0.59.0-patched-aarch64.sha256"
+          cat "out/phoc-0.59.0-patched-aarch64.sha256"
+
       - name: Attach the image to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -356,6 +371,8 @@ jobs:
           files: |
             out/${{ env.IMAGE_PHOSH }}
             packaging/phosh/upgrade-image.sh
+            out/phoc-0.59.0-patched-aarch64
+            out/phoc-0.59.0-patched-aarch64.sha256
 
       - uses: actions/upload-artifact@v4
         continue-on-error: true
