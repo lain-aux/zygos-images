@@ -1,6 +1,8 @@
 #!/bin/sh
 # session-test - start the image's own session headless and check that what a
-# person actually opens comes up. Run inside the image, as root, in CI.
+# person actually opens comes up: the on-screen keyboard, phosh's own settings
+# app, the terminal and the screenshot command. Run inside the image, as root,
+# in CI.
 #
 # It is the same launcher and the same phoc.ini the phone uses, only with
 # wlroots' headless backend instead of zygone's socket, so a failure here is a
@@ -52,6 +54,21 @@ dbus-run-session -- sh -c '
     else
         wait "$ms"
         echo "session-test: phosh-mobile-settings exited with $?" >&2
+        exit 1
+    fi
+
+    # The terminal. The app set has no GNOME applications left in it, so the
+    # terminal is foot; the drawer starts it the same way, as a Wayland client
+    # on the session's own socket.
+    foot -e /bin/sh -c "sleep 8" &
+    ft=$!
+    sleep 6
+    if kill -0 "$ft" 2>/dev/null; then
+        echo "session-test: foot is up"
+        kill "$ft"
+    else
+        wait "$ft"
+        echo "session-test: foot exited with $?" >&2
         exit 1
     fi
 

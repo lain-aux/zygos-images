@@ -6,7 +6,7 @@
 # Phosh only shows the on-screen keyboard while this is on. Phosh's own
 # override sets it for the "Phosh" GSettings profile only, and nothing in a
 # container activates a profile, so the default stays off and the keyboard
-# never appears however healthy squeekboard is.
+# never appears however healthy stevia is.
 screen-keyboard-enabled=true
 
 [mobi.phosh.shell]
@@ -16,7 +16,13 @@ screen-keyboard-enabled=true
 # (sm.puri.phosh was the old name; a section under the old name is silently
 # ignored, which the image smoke test caught).
 app-filter-mode=[]
-favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome.TextEditor.desktop', 'firefox-esr.desktop']
+# The drawer's pinned apps, by desktop-file id. This image carries no GNOME
+# desktop applications, so the old pins (Nautilus, Console, Text Editor) are
+# gone; what is left is phosh's own settings app, the terminal and the
+# browser. CI checks every id here against the .desktop files in the packed
+# image, so a pin that names an app the image does not have fails the build
+# instead of leaving an empty slot on the home screen.
+favorites=['mobi.phosh.MobileSettings.desktop', 'foot.desktop', 'org.mozilla.firefox-esr.desktop']
 
 [org.gnome.desktop.interface]
 # Nura sets a blue accent because Phosh has no accent-colour support of its

@@ -1,108 +1,101 @@
-# phoc, built from source so our patches ride in it. The packaged phoc is the
-# same upstream release; the difference is two fixes we carry:
-#   0001 - a layer surface that joins a layout transaction and then goes away
-#          without acking leaves phoc waiting for a commit that never comes, so
-#          it applies the layout on a three second timeout instead. The
-#          on-screen keyboard does exactly that while it is not shown.
-#   0002 - a fullscreen request in a window's first commit is not a user
-#          decision, and honouring it hides the top panel and the home bar,
-#          which on a phone is the only way back to the desktop. Those are
-#          ignored; a request from a mapped, focused window still works.
+# Phosh 0.59 on Alpine 3.25, as a rootfs a container imports.
 #
-# The version is pinned, and the final stage refuses to build if the Alpine
-# package it replaces is not that version, so a phoc bump is a deliberate
-# change here rather than a silent mismatch.
-ARG PHOC_VERSION=0.59.0
-
-FROM --platform=linux/arm64 alpine:3.25 AS phoc
-ARG PHOC_VERSION
-RUN apk add --no-cache build-base meson ninja git curl tar xz \
-        glib-dev gtk+3.0-dev wlroots0.20-dev wayland-dev wayland-protocols \
-        libinput-dev libdrm-dev mesa-dev pixman-dev libxkbcommon-dev \
-        gnome-desktop-dev gsettings-desktop-schemas-dev gmobile-dev eudev-dev
-COPY patches/phoc/ /patches/
-COPY packaging/phosh/tools/fs-at-map.c /tmp/fs-at-map.c
-RUN set -eux; \
-    # GitLab serves .tar.gz for an archive; asking for .tar.xz gets an HTML
-    # error page with a 200, which is what tar then refuses to read.
-    curl -fsSL "https://gitlab.gnome.org/World/Phosh/phoc/-/archive/v${PHOC_VERSION}/phoc-v${PHOC_VERSION}.tar.gz" \
-        -o /tmp/phoc.tar.gz; \
-    tar -C /tmp -xzf /tmp/phoc.tar.gz; \
-    cd "/tmp/phoc-v${PHOC_VERSION}"; \
-    for p in /patches/*.patch; do echo "applying $p"; patch -p1 < "$p"; done; \
-    meson setup build --prefix=/usr -Dtests=false -Dgtk_doc=false -Dembed-wlroots=disabled; \
-    ninja -C build; \
-    DESTDIR=/phoc ninja -C build install
-# The smoke test needs a client that asks for fullscreen before it maps.
-RUN set -eux; \
-    cd /tmp; \
-    wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h; \
-    wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.c; \
-    cc -O2 -o /fs-at-map fs-at-map.c xdg-shell-protocol.c -lwayland-client
+# Alpine 3.25 is the newest Alpine release, and it carries the current phosh
+# stack: phosh 0.59.0-r3, phoc 0.59.0-r0, stevia 0.59.0-r1 (phosh 0.59's
+# on-screen keyboard), phosh-mobile-settings 0.59.0-r1. Edge carries the same
+# four versions - phosh 0.59.0-r4 there is a rebuild, not a newer upstream
+# release - so moving this build to edge would buy no newer phosh, no newer
+# phoc and no newer stevia, and would trade a pinned branch for a rolling one.
+#
+# This image runs the packaged phoc. It carries no phoc patches and no phosh
+# patches: the owner ruled that out. What it does carry is the three fixes that
+# were proven on a phone, none of which is a patch: the on-screen keyboard's
+# completion engine off (a schema default, plus the delta script and a CI
+# assertion), the GALLIUM_DRIVER guard in the launcher, and the root-session
+# guard in the launcher.
+#
+# The app set is the phosh stack and what phosh itself needs to run, with
+# GNOME's desktop applications gone: no Nautilus, Maps, Weather, Calendar,
+# Clocks, Console, Text Editor, Calculator, Loupe, Papers, Epiphany, Portfolio,
+# Lollypop, no gnome-software and no apk-polkit-rs behind it. The one GNOME
+# desktop app that stays is gnome-control-center, and it stays for a reason
+# that is not a preference: Alpine's phosh 0.59.0-r3 lists it in its own
+# dependencies, because phosh's quick settings open its panels. Removing it
+# removes phosh with it. Everything else in the list below is either phosh
+# itself, a library phosh links, or a daemon a phone session needs.
 
 FROM --platform=linux/arm64 alpine:3.25
 
-# Phosh 0.59 on Alpine 3.25: the same two pieces Nura 26.12 is built from
-# (Nura is postmarketOS renamed, Alpine 3.25 + Phosh 0.59), as a rootfs a
-# container can import. Nura itself only publishes device images.
-#
-# The Nura repository is added here so the pieces that only exist there (the
-# artwork) can be installed, and it stays in the image for the user
-# afterwards. It is added *tagged* (@nura): apk only takes a package from it
-# when the package is asked for as name@nura, so Nura's device-specific
-# rebuilds (eudev, libcamera, akms, pipewire-spa-libcamera, ...) can never
-# replace the Alpine packages the rest of the image is built on. Nura 26.12
-# and this image are both Alpine 3.25, which is what makes its packages
-# installable here at all.
+# The Nura repository is added so the artwork (the wallpaper set) can be
+# installed, and it stays in the image for the user afterwards. It is added
+# *tagged* (@nura): apk only takes a package from it when the package is asked
+# for as name@nura, so Nura's device-specific rebuilds (eudev, libcamera, akms,
+# pipewire-spa-libcamera, ...) can never replace the Alpine packages the rest
+# of the image is built on. Nura 26.12 and this image are both Alpine 3.25,
+# which is what makes its packages installable here at all.
 ARG NURA_REPO=https://mirror.postmarketos.org/postmarketos/v26.12
 COPY packaging/phosh/keys/build.postmarketos.org.rsa.pub /etc/apk/keys/
 RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 
-# Phosh and the things a person reaches for. Chosen for Phosh rather than for
-# being big: gnome-console and portfolio are adaptive, loupe is GNOME's touch
-# viewer. Nothing that needs a modem, a camera or a SIM is here - those would
-# install and then do nothing.
+# What is installed, and why each piece is here:
 #
-# The second block is what Nura's own phosh UI installs around Phosh
-# (postmarketos-ui-phosh -> postmarketos-base-ui-gnome), minus the parts that
-# need phone hardware a container does not have:
-#   xdg-desktop-portal + its phosh and gtk backends: the portals.
-#     xdg-desktop-portal-phosh ships the "phrosh" backend, which is the mobile
-#     file chooser; with no portal at all GTK apps open their own
-#     desktop-style chooser instead, and Phosh's own file handling is bypassed.
-#     xdg-desktop-portal-wlr is deliberately NOT here: its screencast backend
-#     needs PipeWire and a PipeWire session manager, and a container with no
-#     audio device has no business running either. Without PipeWire it cannot
-#     start at all, and xdg-desktop-portal then logs a failed activation every
-#     session for something the user can do nothing about. Screenshots are the
-#     `screenshot` command instead (grim, in /usr/bin), which needs neither.
-#   xdg-user-dirs: ~/Pictures and the rest, which Phosh's screenshot writes to.
-#   gnome-keyring, gcr-ssh-agent: the secret service Phosh depends on
-#     (dbus:org.freedesktop.Secrets) and what apps store passwords in.
-#   gvfs, localsearch, thumbnailers, glycin loaders: what nautilus, the image
-#     viewer and the file chooser read files and make previews with.
-#   gnome-software + its apk backend, and apk-polkit-rs behind that backend:
-#     the store. gnome-software-plugin-apk2 talks to dev.Cogitri.apkPolkit2 on
-#     the system bus for every catalogue and upgrade query (its setup_async
-#     connects there and throws without it), so with no apk-polkit-rs the store
-#     shows no apps and no plugin can list distro upgrades - exactly what an
-#     image without it does. apk-polkit-rs-openrc brings the service that owns
-#     the name.
-#   firefox-esr + mobile-config-firefox: the browser Nura ships, set up for a
-#     phone.
+#   phosh phoc stevia stevia-lang phosh-osk-data-en
+#     the desktop, its compositor and its keyboard. stevia is phosh 0.59's
+#     on-screen keyboard; squeekboard is the older one and is deliberately not
+#     installed, because Mobile Settings reads its layouts from stevia.
+#   phosh-mobile-settings
+#     phosh's own settings app: the panels for the keyboard, the battery, the
+#     sensors. Without it most of the stack cannot be configured at all.
+#   dbus dbus-x11 dbus-openrc elogind elogind-openrc polkit-openrc
+#     the system bus, login1 and seats, and polkit. The openrc packages carry
+#     the service scripts: Alpine splits them out, and without them rc-update
+#     has nothing to enable, so the container comes up with no system bus.
+#   upower tzdata openrc dconf font-dejavu
+#     the battery, the clock, init, the settings database, and a font that
+#     covers what the UI draws.
+#   foot
+#     the terminal. gnome-console is gone with the rest of GNOME's apps, and
+#     GNOME's own replacement for it (ptyxis) is a GNOME app too, so the image
+#     uses foot: a Wayland terminal, small, and not part of any desktop.
+#   xdg-desktop-portal + -phosh + -gtk
+#     the portals. -phosh ships the "phrosh" backend, whose FileChooser is the
+#     mobile file chooser; with no portal at all GTK apps open their own
+#     desktop-style chooser instead. -wlr is deliberately NOT here: its
+#     screencast backend needs PipeWire and a session manager, and a container
+#     with no audio device has no business running either. Screenshots are the
+#     `screenshot` command (grim), which needs neither.
+#   xdg-user-dirs, xdg-user-dirs-gtk, xdg-utils
+#     ~/Pictures and the rest, which the screenshot command writes into.
+#   gnome-keyring, gcr-ssh-agent
+#     the secret service phosh depends on (dbus:org.freedesktop.Secrets).
+#   gvfs, glycin-loaders-all
+#     what the file chooser and the portals read files with, and what GTK loads
+#     icons and images through. Both are libraries, not applications.
+#   gnome-bluetooth, iio-sensor-proxy, power-profiles-daemon
+#     what Mobile Settings' Bluetooth, rotation and power panels talk to. In a
+#     container they mostly report nothing, which is the honest answer.
+#   firefox-esr, mobile-config-firefox
+#     the browser, set up for a phone. Not a GNOME application.
+#   grim, slurp
+#     the screenshot command and its region picker.
+#   font-droid, font-twemoji
+#     the phone font set, and emoji.
+#
+# Left out on purpose: localsearch, glycin-thumbnailer, gst-thumbnailers and
+# gnome-backgrounds. The first three only exist to index and preview files for
+# a file manager, and this image has none; the fourth ships .jxl wallpapers
+# nothing here can decode (the desktop's own wallpaper is a PNG, set by dconf).
 RUN apk add --no-cache \
-        phosh phoc stevia stevia-lang phosh-osk-data-en dbus dbus-x11 elogind upower tzdata openrc ttf-dejavu \
-        phosh-mobile-settings gnome-console portfolio \
-        epiphany gnome-text-editor loupe gnome-calculator \
-        gnome-backgrounds dconf \
+        phosh phoc stevia stevia-lang phosh-osk-data-en \
+        phosh-mobile-settings \
+        dbus dbus-x11 dbus-openrc elogind elogind-openrc polkit-openrc \
+        upower tzdata openrc dconf font-dejavu \
+        foot \
         xdg-desktop-portal xdg-desktop-portal-phosh xdg-desktop-portal-gtk \
         xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
-        gnome-keyring gcr-ssh-agent gvfs localsearch \
-        glycin-loaders-all glycin-thumbnailer gst-thumbnailers \
+        gnome-keyring gcr-ssh-agent gvfs glycin-loaders-all \
         gnome-bluetooth iio-sensor-proxy power-profiles-daemon \
-        gnome-software gnome-software-plugin-apk2 apk-polkit-rs apk-polkit-rs-openrc \
-        nautilus papers gnome-clocks gnome-calendar gnome-weather gnome-maps \
-        lollypop firefox-esr mobile-config-firefox \
+        firefox-esr mobile-config-firefox \
         grim slurp font-droid font-twemoji
 
 # The wallpaper set Nura ships, taken from the Nura repository itself:
@@ -116,18 +109,6 @@ RUN apk add --no-cache \
 RUN apk add --no-cache --allow-untrusted \
         nura-artwork-wallpapers@nura nura-artwork-wallpapers-gnome@nura \
         nura-artwork-icons@nura
-
-# Our phoc replaces the packaged one. The guard makes a phoc version bump fail
-# here instead of shipping a patched binary that no longer matches the rest.
-ARG PHOC_VERSION=0.59.0
-RUN set -eux; \
-    # apk info -v prints the description, not a version; apk list -I prints
-    # "phoc-0.59.0-r0 aarch64 {...}", which is what we want to compare.
-    installed="$(apk list -I phoc | head -1 | awk '{print $1}' | sed 's/^phoc-//; s/-r[0-9]*$//')"; \
-    echo "packaged phoc ${installed}, our patches are against ${PHOC_VERSION}"; \
-    test "${installed}" = "${PHOC_VERSION}"
-COPY --from=phoc /phoc/ /
-COPY --from=phoc /fs-at-map /usr/local/bin/fs-at-map
 
 COPY packaging/phosh/desktop packaging/phosh/start-phosh packaging/phosh/desktop-fix-shm \
      packaging/phosh/session-test /usr/local/bin/
@@ -155,12 +136,10 @@ RUN set -eux; \
     for s in devfs dmesg hwdrivers mdev sysfs cgroups; do rc-update add "$s" sysinit || true; done; \
     for s in bootmisc hostname hwclock modules swap sysctl urandom localmount root; do rc-update add "$s" boot || true; done; \
     rc-update add local default || true; \
-    for s in dbus elogind polkit upowerd zygoned-shm apk-polkit-server; do \
+    for s in dbus elogind polkit upowerd zygoned-shm; do \
         if [ -x "/etc/init.d/$s" ]; then rc-update add "$s" default; else echo "no $s service in this image"; fi; done; \
     rc-status --all || true
 
-# gnome-backgrounds ships .jxl, which nothing here can decode, so the desktop was
-# black. A PNG and a system dconf default fix that without another loader.
 # The schemas have to be compiled in: ours and the Nura wallpaper's are
 # overrides dropped into /usr/share/glib-2.0/schemas after the packages that
 # installed the originals, so no apk trigger has rebuilt gschemas.compiled
@@ -173,6 +152,7 @@ RUN set -eux; \
 # against the packed rootfs before anything is released.
 RUN set -eux; cd /; \
     { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/phosh-osk-stevia \
+               usr/bin/phosh-mobile-settings usr/bin/foot \
                usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir \
                usr/bin/screenshot; do \
         [ -x "$f" ] && sha256sum "$f"; done; } > /usr/local/share/phosh.sha256; \

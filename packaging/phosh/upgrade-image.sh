@@ -11,15 +11,21 @@
 # alone. It needs network access only for apk. Nothing is fetched from the
 # repository.
 #
-# What it brings you to: the v0.3.3 image.
-#   - the keyboard phosh 0.59 actually uses (stevia) instead of squeekboard,
-#     which is also what Mobile Settings reads its layouts from
-#   - apk-polkit-rs, without which gnome-software's apk plugin has no catalogue
-#     and cannot list upgrades: the store works after this
-#   - xdg-desktop-portal-wlr removed (it cannot start without PipeWire, which
-#     this image does not carry, so it only logged a failure every session)
-#   - screenshot in /usr/bin, taking an output path, command line only
-#   - the launcher, the session script and the schema defaults of this build
+# What it brings you to: the v0.4.0 image, the clean phosh-only app set.
+#   - every GNOME desktop application removed: Nautilus, Console, Portfolio,
+#     Epiphany, Text Editor, Calculator, Papers, Loupe, Clocks, Calendar,
+#     Weather, Maps, Lollypop, and the store (gnome-software with the
+#     apk-polkit-rs behind its apk backend). gnome-control-center stays: phosh
+#     0.59 depends on it, so removing it removes phosh.
+#   - foot as the terminal, since Console was one of the apps that went
+#   - the OpenRC scripts Alpine keeps in separate packages (dbus-openrc,
+#     elogind-openrc, polkit-openrc), so the system bus, logind and polkit
+#     actually start with the container instead of being skipped
+#   - the drawer pins now name apps the image has (they pointed at Nautilus,
+#     Console and Text Editor, and at a firefox desktop-file id that is not
+#     the one the browser installs)
+#   - the launcher, the session script, the screenshot command and the schema
+#     defaults of this build
 set -u
 
 say() { printf '%s\n' "$*"; }
@@ -32,23 +38,43 @@ fi
 
 # --- packages ---------------------------------------------------------------
 say "== packages"
-ADD="stevia stevia-lang phosh-osk-data-en apk-polkit-rs apk-polkit-rs-openrc grim slurp"
+ADD="foot dbus-openrc elogind-openrc polkit-openrc"
 say "adding: $ADD"
 # apk returns non-zero when a package trigger fails even though the packages
 # went in, so judge by what is installed rather than by apk's exit status.
 # shellcheck disable=SC2086
 apk add --no-cache $ADD || say "upgrade-image: apk reported an error; checking what landed"
-for p in stevia apk-polkit-rs apk-polkit-rs-openrc grim; do
+for p in foot dbus-openrc elogind-openrc polkit-openrc; do
     if ! apk info -e "$p" >/dev/null 2>&1; then
         say "upgrade-image: $p is not installed - is the container online?"
         exit 1
     fi
 done
 
-for p in squeekboard xdg-desktop-portal-wlr; do
+# The GNOME desktop applications this build does not carry. gnome-control-center
+# is deliberately not in this list: phosh 0.59 depends on it, so apk would take
+# phosh with it.
+DROP="gnome-software gnome-software-plugin-apk2 apk-polkit-rs apk-polkit-rs-openrc
+      nautilus gnome-console portfolio epiphany gnome-text-editor loupe
+      gnome-calculator papers gnome-clocks gnome-calendar gnome-weather
+      gnome-maps lollypop gnome-backgrounds localsearch glycin-thumbnailer
+      gst-thumbnailers"
+present=
+for p in $DROP; do
+    if apk info -e "$p" >/dev/null 2>&1; then present="$present $p"; fi
+done
+if [ -n "$present" ]; then
+    say "removing:$present"
+    # One call, so apk removes the store's plugin together with the store
+    # instead of refusing the second half of the pair.
+    # shellcheck disable=SC2086
+    apk del $present || say "upgrade-image: apk reported an error while removing; check what is left"
+else
+    say "nothing to remove: the GNOME app set is already gone"
+fi
+for p in gnome-software nautilus gnome-console epiphany gnome-text-editor; do
     if apk info -e "$p" >/dev/null 2>&1; then
-        say "removing: $p"
-        apk del "$p" || say "upgrade-image: could not remove $p (something may depend on it)"
+        say "upgrade-image: $p is still installed; something here depends on it"
     fi
 done
 
@@ -79,15 +105,16 @@ case "${1:-}" in
 esac
 
 # A root session half works, and the half that does not looks like a different
-# bug every time: Files refuses to start ("Running as root is not supported"),
-# Software refuses too, and anything that writes to the home directory writes
-# to root's. The desktop is meant for the user the image creates, so say so and
-# stop rather than let it come up broken.
+# bug every time: apps that refuse to run as root exit on startup, and anything
+# that writes to the home directory writes to root's instead of aux's. The
+# desktop is meant for the user the image creates, so say so and stop rather
+# than let it come up broken.
 if [ "$(id -u)" = 0 ]; then
     echo "desktop: this starts the desktop for the user 'aux', and it was started as root." >&2
     echo "desktop: run it as that user instead:   su aux -c desktop" >&2
-    echo "desktop: as root, Files and Software refuse to start, so the desktop" >&2
-    echo "desktop: comes up looking broken in ways that are not bugs." >&2
+    echo "desktop: as root, apps that refuse root exit on startup and the home" >&2
+    echo "desktop: directory is root's, so the desktop comes up looking broken" >&2
+    echo "desktop: in ways that are not bugs." >&2
     exit 1
 fi
 
@@ -168,9 +195,12 @@ fi
 # ignored by this build). With it, the loader runs in-process.
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
-# WebKit (Epiphany) has the same problem with its own bubblewrap sandbox, and
-# dies at startup without the switch. Two names because the variable was
-# renamed: 2.42+ reads the first, older builds the second.
+# WebKit has the same problem with its own bubblewrap sandbox, and dies at
+# startup without the switch. Nothing in this image is WebKit any more
+# (Epiphany went with the rest of GNOME's apps, and Firefox is not WebKit), but
+# a WebKit browser installed later would hit exactly this, and two exports cost
+# nothing. Two names because the variable was renamed: 2.42+ reads the first,
+# older builds the second.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
 export WEBKIT_FORCE_SANDBOX="${WEBKIT_FORCE_SANDBOX:-0}"
 
@@ -381,7 +411,9 @@ mkdir -p "$(dirname '/usr/local/bin/session-test')"
 cat > '/usr/local/bin/session-test' <<'ZYGOS_FILE_4'
 #!/bin/sh
 # session-test - start the image's own session headless and check that what a
-# person actually opens comes up. Run inside the image, as root, in CI.
+# person actually opens comes up: the on-screen keyboard, phosh's own settings
+# app, the terminal and the screenshot command. Run inside the image, as root,
+# in CI.
 #
 # It is the same launcher and the same phoc.ini the phone uses, only with
 # wlroots' headless backend instead of zygone's socket, so a failure here is a
@@ -436,6 +468,21 @@ dbus-run-session -- sh -c '
         exit 1
     fi
 
+    # The terminal. The app set has no GNOME applications left in it, so the
+    # terminal is foot; the drawer starts it the same way, as a Wayland client
+    # on the session's own socket.
+    foot -e /bin/sh -c "sleep 8" &
+    ft=$!
+    sleep 6
+    if kill -0 "$ft" 2>/dev/null; then
+        echo "session-test: foot is up"
+        kill "$ft"
+    else
+        wait "$ft"
+        echo "session-test: foot exited with $?" >&2
+        exit 1
+    fi
+
     # A screenshot through the command, not a portal.
     /usr/bin/screenshot /tmp/session-test.png || exit 1
     test -s /tmp/session-test.png || exit 1
@@ -457,7 +504,7 @@ cat > '/usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override' <<'ZYGOS_FI
 # Phosh only shows the on-screen keyboard while this is on. Phosh's own
 # override sets it for the "Phosh" GSettings profile only, and nothing in a
 # container activates a profile, so the default stays off and the keyboard
-# never appears however healthy squeekboard is.
+# never appears however healthy stevia is.
 screen-keyboard-enabled=true
 
 [mobi.phosh.shell]
@@ -467,7 +514,13 @@ screen-keyboard-enabled=true
 # (sm.puri.phosh was the old name; a section under the old name is silently
 # ignored, which the image smoke test caught).
 app-filter-mode=[]
-favorites=['org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'org.gnome.TextEditor.desktop', 'firefox-esr.desktop']
+# The drawer's pinned apps, by desktop-file id. This image carries no GNOME
+# desktop applications, so the old pins (Nautilus, Console, Text Editor) are
+# gone; what is left is phosh's own settings app, the terminal and the
+# browser. CI checks every id here against the .desktop files in the packed
+# image, so a pin that names an app the image does not have fails the build
+# instead of leaving an empty slot on the home screen.
+favorites=['mobi.phosh.MobileSettings.desktop', 'foot.desktop', 'org.mozilla.firefox-esr.desktop']
 
 [org.gnome.desktop.interface]
 # Nura sets a blue accent because Phosh has no accent-colour support of its
@@ -524,30 +577,39 @@ dconf update
 
 # A schema default is only a default: a value already written into a user's
 # dconf wins over it, and the desktop's own user has one for the keyboard
-# completion switch from when it was turned off by hand. Set it for that user
-# too, so a container that has been running since before this build ends up in
-# the same state as a fresh one.
+# completion switch from when it was turned off by hand, and one for the drawer
+# pins from the app set this build replaces. Set both for that user too, so a
+# container that has been running since before this build ends up in the same
+# state as a fresh one.
 if command -v su >/dev/null 2>&1 && id aux >/dev/null 2>&1; then
-    say "turning off keyboard completion for aux"
-    su -c 'gsettings set mobi.phosh.osk completion-mode "[]"' aux >/dev/null 2>&1         || say "upgrade-image: could not set completion-mode for aux; do it from the session"
+    say "resetting the keyboard completion switch and the drawer pins for aux"
+    su -c 'gsettings set mobi.phosh.osk completion-mode "[]"' aux >/dev/null 2>&1 \
+        || say "upgrade-image: could not set completion-mode for aux; do it from the session"
+    su -c "gsettings reset mobi.phosh.shell favorites" aux >/dev/null 2>&1 \
+        || say "upgrade-image: could not reset the drawer pins for aux"
 fi
 
 # --- services ---------------------------------------------------------------
 say "== services"
-if [ -x /etc/init.d/apk-polkit-server ]; then
-    rc-update add apk-polkit-server default >/dev/null 2>&1 || true
-    if rc-service apk-polkit-server status >/dev/null 2>&1; then
-        say "apk-polkit-server already running"
+for s in dbus elogind polkit; do
+    if [ -x "/etc/init.d/$s" ]; then
+        rc-update add "$s" default >/dev/null 2>&1 || true
+        if rc-service "$s" status >/dev/null 2>&1; then
+            say "$s already running"
+        else
+            rc-service "$s" start || say "upgrade-image: could not start $s"
+        fi
     else
-        rc-service apk-polkit-server start || say "upgrade-image: could not start apk-polkit-server"
+        say "upgrade-image: no $s service - is $s-openrc installed?"
     fi
-else
-    say "upgrade-image: no apk-polkit-server service; the store will stay empty"
+done
+if [ -x /etc/init.d/apk-polkit-server ]; then
+    say "upgrade-image: apk-polkit-server is still enabled, but this build has no store"
+    say "  rc-update del apk-polkit-server default   (to stop starting it)"
 fi
 
 say "== done"
-say "Restart the desktop for the new launcher and keyboard to take effect:"
+say "Restart the desktop for the new launcher and app set to take effect:"
 say "  leave the session, then run  desktop  again as aux."
-say "The store needs the system bus and apk-polkit-server, both of which this"
-say "script leaves enabled; if Software still shows nothing, run"
-say "  rc-service apk-polkit-server status"
+say "There is no app store in this build any more: install packages with apk"
+say "in the terminal (foot)."

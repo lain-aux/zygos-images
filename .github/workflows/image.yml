@@ -129,7 +129,8 @@ jobs:
           retention-days: 1
           path: out/${{ env.IMAGE_PSHELL }}
 
-  # Phosh: Alpine 3.25 + Phosh 0.59 + phoc, the stack Nura 26.12 is made of.
+  # Phosh: Alpine 3.25 + Phosh 0.59 + the packaged phoc, the stack Nura 26.12 is
+  # made of, with no GNOME desktop applications and no patches on phoc or phosh.
   phosh:
     runs-on: ubuntu-latest
     steps:
@@ -163,7 +164,9 @@ jobs:
             usr/share/gnome-background-properties/nura-gnome.xml \
             usr/share/wallpapers/nura/contents/images/2000x2000.png \
             usr/share/glib-2.0/schemas/gschemas.compiled \
-            etc/apk/keys/build.postmarketos.org.rsa.pub
+            usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override \
+            etc/apk/keys/build.postmarketos.org.rsa.pub \
+            usr/share/applications
           for f in $(awk '{print $2}' verify/usr/local/share/phosh.sha256); do
             tar -xJf "out/$IMAGE_PHOSH" -C verify "$f"
           done
@@ -182,29 +185,58 @@ jobs:
           if grep -q '^xdg-desktop-portal-wlr-' verify/etc/image-packages.txt; then
             echo "xdg-desktop-portal-wlr is in the image but cannot work without PipeWire"; exit 1
           fi
-          # Maximization is what keeps windows inside the work area; the smoke
-          # test below reads the default out of the image itself.
+          # The phosh stack, all of it at 0.59: phosh, the packaged phoc (no
+          # patches in this build), phosh's own on-screen keyboard and phosh's
+          # own settings app.
           grep -q '^phosh-0\.59' verify/etc/image-packages.txt \
             || { echo "the image has no Phosh 0.59"; exit 1; }
           grep -q '^phoc-' verify/etc/image-packages.txt \
             || { echo "the image has no phoc"; exit 1; }
-          # phosh 0.59's on-screen keyboard is stevia (squeekboard is the
-          # legacy one); Mobile Settings' OSK panel reads stevia's data too.
           grep -q '^stevia-' verify/etc/image-packages.txt \
             || { echo "the image has no on-screen keyboard"; exit 1; }
           grep -q '^phosh-osk-data-en-' verify/etc/image-packages.txt \
             || { echo "the image has no OSK completion data"; exit 1; }
-          # The store: gnome-software's apk plugin needs apk-polkit-rs on the
-          # system bus, or it has no catalogue and no upgrades at all.
-          grep -q '^apk-polkit-rs-' verify/etc/image-packages.txt \
-            || { echo "the image has no apk-polkit-rs, so the store cannot work"; exit 1; }
-          # What Nura's own phosh UI brings and a bare Alpine phosh image lacks.
+          grep -q '^phosh-mobile-settings-' verify/etc/image-packages.txt \
+            || { echo "the image has no Mobile Settings"; exit 1; }
+          # The terminal is foot: gnome-console went with the rest of GNOME's
+          # apps, and GNOME's replacement for it is a GNOME app too.
+          grep -q '^foot-' verify/etc/image-packages.txt \
+            || { echo "the image has no terminal"; exit 1; }
+          # No GNOME desktop applications. gnome-control-center is the one
+          # exception and it is not a preference: phosh 0.59.0-r3 depends on it
+          # (its quick settings open its panels), so it is in the image for as
+          # long as phosh is.
+          for p in nautilus- gnome-software gnome-text-editor- gnome-calculator- \
+                   gnome-maps- gnome-weather- gnome-calendar- gnome-clocks- \
+                   loupe- papers- epiphany- portfolio- gnome-console- lollypop- \
+                   gnome-backgrounds- localsearch- glycin-thumbnailer- gst-thumbnailers-; do
+            if grep -q "^$p" verify/etc/image-packages.txt; then
+              echo "the image still carries $p, which is not in the app set"; exit 1
+            fi
+          done
+          # Every app the drawer pins has to exist in the image, or the home
+          # screen shows a hole where an app used to be.
+          favs=$(sed -n "s/^favorites=\[\(.*\)\]$/\1/p" \
+                   verify/usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override)
+          test -n "$favs" || { echo "the image has no drawer pins"; exit 1; }
+          for f in $(echo "$favs" | tr -d " '" | tr ',' ' '); do
+            test -s "verify/usr/share/applications/$f" \
+              || { echo "the drawer pins $f, which is not in the image"; exit 1; }
+          done
+          # What a phone session needs around phosh and a bare Alpine image
+          # lacks.
           for p in xdg-desktop-portal- xdg-desktop-portal-phosh- xdg-desktop-portal-gtk- \
-                   xdg-user-dirs- gnome-keyring- gnome-software- gnome-software-plugin-apk2- \
-                   nautilus- gvfs- grim- firefox-esr- nura-artwork-wallpapers- \
-                   nura-artwork-wallpapers-gnome-; do
+                   xdg-user-dirs- gnome-keyring- gvfs- grim- firefox-esr- \
+                   nura-artwork-wallpapers- nura-artwork-wallpapers-gnome-; do
             grep -q "^$p" verify/etc/image-packages.txt \
               || { echo "the image has no $p"; exit 1; }
+          done
+          # The services the image enables: Alpine splits the OpenRC scripts
+          # into their own packages, so these have to be installed or the
+          # container comes up with no system bus, no logind and no polkit.
+          for s in dbus elogind polkit; do
+            tar -xJf "out/$IMAGE_PHOSH" -C verify "etc/init.d/$s"
+            test -x "verify/etc/init.d/$s" || { echo "the image has no $s service"; exit 1; }
           done
           # The portal config that routes the file chooser to phosh's own backend.
           grep -q 'default=phrosh' verify/usr/share/xdg-desktop-portal/phosh-portals.conf \
@@ -224,77 +256,6 @@ jobs:
           od -An -tx1 -j18 -N2 verify/usr/bin/phoc | tr -d ' \n' | grep -qx 'b700' \
             || { echo "phoc in the image is not aarch64"; exit 1; }
 
-      # Files in the right places are not a desktop. Run the image and ask the
-      # settings it will boot with.
-      - name: The session proves the phoc patches
-        # What a GTK4 app actually does on a phone: it asks to be maximized
-        # before its window is realized, and GTK4 folds that into the window's
-        # first commit (synthesize_initial_surface_state). So the case worth
-        # testing is maximize-at-map with the keyboard running, which is what a
-        # real session looks like. The assertions are that the panel is drawn
-        # where the client painted, and that the window got the work area
-        # rather than the whole output. Fullscreen-at-map comes second: it is
-        # the case the patch refuses.
-        run: |
-          set -eux
-          docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
-            set -eux
-            export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-            export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
-            export GSK_RENDERER=cairo GLYCIN_DISABLE_SANDBOX=i-know-the-risks
-            export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland
-            export G_MESSAGES_DEBUG=phoc-layout-transaction
-            dbus-daemon --session --fork --print-address > /tmp/bus
-            export DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/bus)"
-            phoc -S --no-xwayland -E /usr/local/bin/start-phosh > /tmp/session.log 2>&1 &
-            sleep 40
-            export WAYLAND_DISPLAY=wayland-0
-            gdbus call --session --dest mobi.phosh.Shell.DebugControl --object-path /mobi/phosh/Shell/DebugControl --method org.freedesktop.DBus.Properties.Set mobi.phosh.Shell.DebugControl LogDomains "<[\x27phosh-toplevel\x27]>" || true
-            gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0 --method sm.puri.OSK0.SetVisible true || true
-            sleep 3
-            gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0 --method sm.puri.OSK0.SetVisible false || true
-            sleep 2
-
-            echo "--- maximize at map, which is what a GTK4 app does"
-            FS_AT_MAP_MAXIMIZE=1 /usr/local/bin/fs-at-map > /tmp/max.log 2>&1 &
-            sleep 8
-            grep "toplevel configure" /tmp/max.log || true
-            grim -t ppm /tmp/max.ppm
-            out_w=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} NR==2{print \$1; exit}")
-            out_h=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} NR==2{print \$2; exit}")
-            win_h=$(sed -n "s/.*toplevel configure [0-9]*x\([0-9]*\).*/\1/p" /tmp/max.log | head -1)
-            skip=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} {n+=length(\$0)+1; if (NR==3){print n; exit}}")
-            off=$(( skip + (10 * out_w + 10) * 3 ))
-            px=$(dd if=/tmp/max.ppm bs=1 skip=$off count=3 2>/dev/null | od -An -tu1 | tr -s " " | sed "s/^ //; s/ $//")
-            echo "output ${out_w}x${out_h}, window height ${win_h:-unknown}, pixel 10,10 [$px]"
-            if [ "$px" = "48 96 160" ]; then
-              echo "FAIL: the client is drawn where the top panel belongs, with the keyboard running"
-              exit 1
-            fi
-            if [ -n "${win_h:-}" ] && [ "$win_h" -ge "$out_h" ]; then
-              echo "FAIL: the maximized window got the whole output, so the panel exclusive zone was not applied"
-              exit 1
-            fi
-
-            echo "--- fullscreen at map, which the patch refuses"
-            /usr/local/bin/fs-at-map > /tmp/fs.log 2>&1 &
-            sleep 8
-            grep "has state" /tmp/session.log || true
-            if grep -q "has state 3" /tmp/session.log; then
-              echo "FAIL: a window that asked for fullscreen at map time went fullscreen"
-              exit 1
-            fi
-            grep -q "has state 0" /tmp/session.log || { echo "FAIL: the window was not maximized"; exit 1; }
-            echo "--- layout transaction"
-            if grep -q "Timeout (3000ms) expired" /tmp/session.log; then
-              echo "FAIL: a layout transaction gave up on the timeout"
-              exit 1
-            fi
-            grim -t png /tmp/phoc-patches.png
-            ls -l /tmp/phoc-patches.png
-            echo "phoc patches: ok"
-          '
-
       - name: Smoke test the image
         run: |
           set -eux
@@ -308,38 +269,40 @@ jobs:
             gsettings get mobi.phosh.osk completion-mode
             test "$(gsettings get mobi.phosh.osk completion-mode)" = "[]"
             echo "--- the launcher refuses a virpipe driver with no virgl socket"
-            grep -q 'virgl_sock' /usr/local/bin/desktop
+            grep -q "virgl_sock" /usr/local/bin/desktop
+            echo "--- the launcher refuses a root session"
+            grep -q "id -u" /usr/local/bin/desktop
             echo "--- windows open maximized"
             gsettings get sm.puri.phoc auto-maximize
             test "$(gsettings get sm.puri.phoc auto-maximize)" = true
-            echo "--- the store can talk to apk"
-            test -x /etc/init.d/apk-polkit-server
-            test -e /usr/share/dbus-1/system.d/dev.Cogitri.apkPolkit2.conf
-            test -e /usr/share/polkit-1/actions/dev.Cogitri.apkPolkit2.policy
-            # The plugin directory is not fixed across distros (Alpine puts it
-            # outside /usr/lib/gnome-software/plugins), so look for the plugin
-            # itself rather than guessing where it lives.
-            find / -xdev -path '*gnome-software*' -name '*apk*' -print -quit | grep -q .
             echo "--- no screenshot portal"
             test ! -e /usr/share/xdg-desktop-portal/portals/wlr.portal
             echo "--- screenshot is a command"
             test -x /usr/bin/screenshot
             /usr/bin/screenshot --help | grep -qi "command line only"
-            echo "--- phosh drawer"
+            echo "--- the drawer pins, as the image compiles them"
             gsettings get mobi.phosh.shell app-filter-mode
             gsettings get mobi.phosh.shell favorites
             echo "--- portals"
             ls /usr/share/xdg-desktop-portal/portals/
             test -x /usr/libexec/xdg-desktop-portal-phosh
-            echo "--- the tools the launcher and screenshot need"
+            echo "--- the tools the launcher, the terminal and the screenshot need"
             # by path: phosh and both portal daemons are in /usr/libexec, not on PATH
             for f in /usr/bin/phosh-osk-stevia /usr/bin/grim /usr/bin/slurp \
                      /usr/bin/screenshot /usr/bin/xdg-user-dir \
-                     /usr/bin/gnome-keyring-daemon \
-                     /usr/bin/phoc /usr/libexec/phosh \
+                     /usr/bin/gnome-keyring-daemon /usr/bin/phoc /usr/libexec/phosh \
+                     /usr/bin/phosh-mobile-settings /usr/bin/foot \
                      /usr/libexec/xdg-desktop-portal \
                      /usr/libexec/xdg-desktop-portal-phosh; do
               test -x "$f" || { echo "the image has no $f"; exit 1; }
+            done
+            echo "--- the store is gone, and nothing tries to start it"
+            test ! -e /etc/init.d/apk-polkit-server
+            echo "--- no GNOME desktop application on PATH"
+            for b in nautilus gnome-software gnome-text-editor gnome-calculator \
+                     gnome-maps gnome-weather gnome-calendar gnome-clocks loupe \
+                     papers epiphany portfolio kgx lollypop; do
+              if command -v "$b" >/dev/null 2>&1; then echo "the image still has $b"; exit 1; fi
             done
             echo "--- user dirs"
             xdg-user-dir PICTURES || true
@@ -361,22 +324,8 @@ jobs:
 
       # The image goes to the release itself, so publishing never depends on
       # artifact storage. action-gh-release updates the release for this tag if
-      # another job has already created it.
-      # The patched phoc on its own, for a container somebody already has: drop
-      # it over /usr/bin/phoc and restart the desktop, no image import. It comes
-      # from the same image the gate above just proved, so what ships is what
-      # was tested, and this step runs after the gate, so a failing gate means
-      # no binary is published at all.
-      - name: Take the patched phoc out of the image
-        run: |
-          set -eux
-          docker create --platform linux/arm64 --name phocbin phosh-smoke
-          docker cp phocbin:/usr/bin/phoc "out/phoc-0.59.0-patched-aarch64"
-          docker rm phocbin
-          file "out/phoc-0.59.0-patched-aarch64"
-          sha256sum "out/phoc-0.59.0-patched-aarch64" | cut -d' ' -f1 > "out/phoc-0.59.0-patched-aarch64.sha256"
-          cat "out/phoc-0.59.0-patched-aarch64.sha256"
-
+      # another job has already created it. The delta script rides along so it
+      # can be sent to a phone without a new image.
       - name: Attach the image to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -384,8 +333,6 @@ jobs:
           files: |
             out/${{ env.IMAGE_PHOSH }}
             packaging/phosh/upgrade-image.sh
-            out/phoc-0.59.0-patched-aarch64
-            out/phoc-0.59.0-patched-aarch64.sha256
 
       - uses: actions/upload-artifact@v4
         continue-on-error: true
