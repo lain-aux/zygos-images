@@ -121,7 +121,9 @@ RUN apk add --no-cache --allow-untrusted \
 # here instead of shipping a patched binary that no longer matches the rest.
 ARG PHOC_VERSION=0.59.0
 RUN set -eux; \
-    installed="$(apk info -v phoc | head -1 | sed 's/^phoc-//; s/-r[0-9]*$//')"; \
+    # apk info -v prints the description, not a version; apk list -I prints
+    # "phoc-0.59.0-r0 aarch64 {...}", which is what we want to compare.
+    installed="$(apk list -I phoc | head -1 | awk '{print $1}' | sed 's/^phoc-//; s/-r[0-9]*$//')"; \
     echo "packaged phoc ${installed}, our patches are against ${PHOC_VERSION}"; \
     test "${installed}" = "${PHOC_VERSION}"
 COPY --from=phoc /phoc/ /

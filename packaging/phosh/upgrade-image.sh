@@ -193,10 +193,11 @@ export WLR_WL_OUTPUTS="${WLR_WL_OUTPUTS:-1}"
 # mode, and Phosh writes its answer into the user's dconf, where it outlives
 # the session. Set it for this session too, so a stale value cannot leave
 # every window floating over the bars with the gesture handle unreachable.
-if command -v gsettings >/dev/null 2>&1; then
-    gsettings set sm.puri.phoc auto-maximize true 2>/dev/null \
-        || echo "desktop: could not set sm.puri.phoc auto-maximize; windows may open floating" >&2
-fi
+# The two settings below used to be written here. They are not, because at this
+# point in the launcher there is no session bus yet (dbus-run-session starts
+# further down), and a gsettings write with no bus does nothing at all and
+# reports success, which is worse than not trying. start-phosh does it instead,
+# inside the bus, where the write actually lands.
 
 # Phosh's own phoc.ini gives the nested output a phone's geometry
 # ([output:WL-1] mode = 360x720), which is what makes Phosh lay out a phone:
@@ -240,6 +241,16 @@ if command -v gnome-keyring-daemon >/dev/null 2>&1; then
     else
         echo "start-phosh: gnome-keyring-daemon did not start" >&2
     fi
+fi
+
+# phoc reads sm.puri.phoc auto-maximize at startup, and Phosh's docked mode
+# writes it off into the user's dconf where it outlives the session. The
+# keyboard's completion engine is off for the reason in the schema override.
+# Both are written here because this script runs inside dbus-run-session: the
+# same writes from the launcher, before the bus exists, silently do nothing.
+if command -v gsettings >/dev/null 2>&1; then
+    gsettings set sm.puri.phoc auto-maximize true 2>/dev/null || true
+    gsettings set mobi.phosh.osk completion-mode "[]" 2>/dev/null || true
 fi
 
 # XDG user directories. Phosh's screenshot saves into

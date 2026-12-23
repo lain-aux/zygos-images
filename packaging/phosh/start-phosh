@@ -23,6 +23,16 @@ if command -v gnome-keyring-daemon >/dev/null 2>&1; then
     fi
 fi
 
+# phoc reads sm.puri.phoc auto-maximize at startup, and Phosh's docked mode
+# writes it off into the user's dconf where it outlives the session. The
+# keyboard's completion engine is off for the reason in the schema override.
+# Both are written here because this script runs inside dbus-run-session: the
+# same writes from the launcher, before the bus exists, silently do nothing.
+if command -v gsettings >/dev/null 2>&1; then
+    gsettings set sm.puri.phoc auto-maximize true 2>/dev/null || true
+    gsettings set mobi.phosh.osk completion-mode "[]" 2>/dev/null || true
+fi
+
 # XDG user directories. Phosh's screenshot saves into
 # $(xdg-user-dir PICTURES)/Screenshots, and that path comes from
 # ~/.config/user-dirs.dirs, which this writes on first run. Without it
