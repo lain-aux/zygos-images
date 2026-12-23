@@ -278,8 +278,12 @@ jobs:
             gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled
             test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
             echo "--- keyboard completion is off (it kills the keyboard on a key press)"
-            gsettings get mobi.phosh.osk completion-mode
-            test "$(gsettings get mobi.phosh.osk completion-mode)" = "[]"
+            # An empty array prints with its type in front ("@as []") on this
+            # glib, so compare the value and not the spelling.
+            completion=$(gsettings get mobi.phosh.osk completion-mode)
+            echo "$completion"
+            test "${completion#@as }" = "[]" \
+              || { echo "keyboard completion is not off: $completion"; exit 1; }
             echo "--- the launcher refuses a virpipe driver with no virgl socket"
             grep -q "virgl_sock" /usr/local/bin/desktop
             echo "--- the launcher refuses a root session"
