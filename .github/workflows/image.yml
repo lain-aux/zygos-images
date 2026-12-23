@@ -335,8 +335,14 @@ jobs:
           set -eux
           docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
             set -e
-            echo "--- user namespaces"
-            bwrap --unshare-all --dev-bind / / true
+            echo "--- user namespaces (informational: Docker decides this, and the"
+            echo "    phone can answer differently; the launcher asks at runtime either way)"
+            bwrap --version
+            if bwrap --unshare-all --dev-bind / / true; then
+              echo "bwrap: user namespaces work in this container"
+            else
+              echo "bwrap: no user namespaces here; the launcher would keep the sandboxes off"
+            fi
             echo "--- the launcher asks before it disables a sandbox"
             grep -q "bwrap --unshare-all" /usr/local/bin/desktop
             if grep -q "^export GLYCIN_DISABLE_SANDBOX" /usr/local/bin/desktop; then

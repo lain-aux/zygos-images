@@ -52,9 +52,10 @@ RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 #     the system bus, login1 and seats, and polkit. The openrc packages carry
 #     the service scripts: Alpine splits them out, and without them rc-update
 #     has nothing to enable, so the container comes up with no system bus.
-#   upower tzdata openrc dconf font-dejavu
-#     the battery, the clock, init, the settings database, and a font that
-#     covers what the UI draws.
+#   upower tzdata openrc dconf font-dejavu curl
+#     the battery, the clock, init, the settings database, a font that covers
+#     what the UI draws, and curl for the Bazaar packages and the Flathub repo
+#     file fetched below.
 #   foot
 #     the terminal. gnome-console is gone with the rest of GNOME's apps, and
 #     GNOME's own replacement for it (ptyxis) is a GNOME app too, so the image
@@ -96,7 +97,7 @@ RUN apk add --no-cache \
         phosh phoc stevia stevia-lang phosh-osk-data-en \
         phosh-mobile-settings \
         dbus dbus-x11 dbus-openrc elogind elogind-openrc polkit-openrc \
-        upower tzdata openrc dconf font-dejavu \
+        upower tzdata openrc dconf font-dejavu curl \
         foot \
         xdg-desktop-portal xdg-desktop-portal-phosh xdg-desktop-portal-gtk \
         xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
