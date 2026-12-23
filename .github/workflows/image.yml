@@ -264,6 +264,21 @@ jobs:
             fi
             grim -t png /tmp/phoc-patches.png
             ls -l /tmp/phoc-patches.png
+            echo "--- the panel is where the panel should be"
+            # The client paints a solid 48,96,160 square at the top left. If the
+            # panel is drawn, the pixel at 10,10 is the panel; if the window took
+            # the whole screen, it is the client's colour. This is the assertion
+            # for the actual symptom: the bar not being drawn.
+            grim -t ppm /tmp/proof.ppm
+            skip=$(head -c 64 /tmp/proof.ppm | awk 'BEGIN{RS="\n"} {n+=length($0)+1; if (NR==3){print n; exit}}')
+            width=$(head -c 64 /tmp/proof.ppm | awk 'BEGIN{RS="\n"} NR==2{print $1; exit}')
+            offset=$(( skip + (10 * width + 10) * 3 ))
+            pixel=$(dd if=/tmp/proof.ppm bs=1 skip=$offset count=3 2>/dev/null | od -An -tu1 | tr -s ' ' | sed 's/^ //; s/ $//')
+            echo "pixel at 10,10: [$pixel], the client's colour is [48 96 160]"
+            if [ "$pixel" = "48 96 160" ]; then
+              echo "FAIL: the client is drawn where the top panel belongs, so the bars are not on screen"
+              exit 1
+            fi
             echo "phoc patches: ok"
           '
 

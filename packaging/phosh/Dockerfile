@@ -23,9 +23,11 @@ RUN apk add --no-cache build-base meson ninja git curl tar xz \
 COPY patches/phoc/ /patches/
 COPY packaging/phosh/tools/fs-at-map.c /tmp/fs-at-map.c
 RUN set -eux; \
-    curl -fsSL "https://gitlab.gnome.org/World/Phosh/phoc/-/archive/v${PHOC_VERSION}/phoc-v${PHOC_VERSION}.tar.xz" \
-        -o /tmp/phoc.tar.xz; \
-    tar -C /tmp -xf /tmp/phoc.tar.xz; \
+    # GitLab serves .tar.gz for an archive; asking for .tar.xz gets an HTML
+    # error page with a 200, which is what tar then refuses to read.
+    curl -fsSL "https://gitlab.gnome.org/World/Phosh/phoc/-/archive/v${PHOC_VERSION}/phoc-v${PHOC_VERSION}.tar.gz" \
+        -o /tmp/phoc.tar.gz; \
+    tar -C /tmp -xzf /tmp/phoc.tar.gz; \
     cd "/tmp/phoc-v${PHOC_VERSION}"; \
     for p in /patches/*.patch; do echo "applying $p"; patch -p1 < "$p"; done; \
     meson setup build --prefix=/usr -Dtests=false -Dgtk_doc=false -Dembed-wlroots=disabled; \
