@@ -518,7 +518,7 @@ dbus-run-session -- sh -c '
 
     # The terminal. The app set has no GNOME applications left in it, so the
     # terminal is foot; the drawer starts it the same way, as a Wayland client
-    # on the session's own socket.
+    # on the session socket.
     foot -e /bin/sh -c "sleep 8" &
     ft=$!
     sleep 6
