@@ -227,12 +227,14 @@ jobs:
       # Files in the right places are not a desktop. Run the image and ask the
       # settings it will boot with.
       - name: The session proves the phoc patches
-        # A picture alone would not settle it: the assertion is that a window
-        # which asks for fullscreen in its first commit does NOT end up
-        # fullscreen, so the top panel and the home bar stay on screen. phosh
-        # reports that as a toplevel state, which is what this reads. It also
-        # fails if a layout transaction gives up on its three second timeout,
-        # which is the other patch in the same build.
+        # What a GTK4 app actually does on a phone: it asks to be maximized
+        # before its window is realized, and GTK4 folds that into the window's
+        # first commit (synthesize_initial_surface_state). So the case worth
+        # testing is maximize-at-map with the keyboard running, which is what a
+        # real session looks like. The assertions are that the panel is drawn
+        # where the client painted, and that the window got the work area
+        # rather than the whole output. Fullscreen-at-map comes second: it is
+        # the case the patch refuses.
         run: |
           set -eux
           docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
@@ -248,9 +250,35 @@ jobs:
             sleep 40
             export WAYLAND_DISPLAY=wayland-0
             gdbus call --session --dest mobi.phosh.Shell.DebugControl --object-path /mobi/phosh/Shell/DebugControl --method org.freedesktop.DBus.Properties.Set mobi.phosh.Shell.DebugControl LogDomains "<[\x27phosh-toplevel\x27]>" || true
-            /usr/local/bin/fs-at-map > /tmp/fs-at-map.log 2>&1 &
+            gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0 --method sm.puri.OSK0.SetVisible true || true
+            sleep 3
+            gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0 --method sm.puri.OSK0.SetVisible false || true
+            sleep 2
+
+            echo "--- maximize at map, which is what a GTK4 app does"
+            FS_AT_MAP_MAXIMIZE=1 /usr/local/bin/fs-at-map > /tmp/max.log 2>&1 &
             sleep 8
-            echo "--- what phosh was told about the window"
+            grep "toplevel configure" /tmp/max.log || true
+            grim -t ppm /tmp/max.ppm
+            out_w=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} NR==2{print \$1; exit}")
+            out_h=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} NR==2{print \$2; exit}")
+            win_h=$(sed -n "s/.*toplevel configure [0-9]*x\([0-9]*\).*/\1/p" /tmp/max.log | head -1)
+            skip=$(head -c 64 /tmp/max.ppm | awk "BEGIN{RS=\"\n\"} {n+=length(\$0)+1; if (NR==3){print n; exit}}")
+            off=$(( skip + (10 * out_w + 10) * 3 ))
+            px=$(dd if=/tmp/max.ppm bs=1 skip=$off count=3 2>/dev/null | od -An -tu1 | tr -s " " | sed "s/^ //; s/ $//")
+            echo "output ${out_w}x${out_h}, window height ${win_h:-unknown}, pixel 10,10 [$px]"
+            if [ "$px" = "48 96 160" ]; then
+              echo "FAIL: the client is drawn where the top panel belongs, with the keyboard running"
+              exit 1
+            fi
+            if [ -n "${win_h:-}" ] && [ "$win_h" -ge "$out_h" ]; then
+              echo "FAIL: the maximized window got the whole output, so the panel exclusive zone was not applied"
+              exit 1
+            fi
+
+            echo "--- fullscreen at map, which the patch refuses"
+            /usr/local/bin/fs-at-map > /tmp/fs.log 2>&1 &
+            sleep 8
             grep "has state" /tmp/session.log || true
             if grep -q "has state 3" /tmp/session.log; then
               echo "FAIL: a window that asked for fullscreen at map time went fullscreen"
@@ -264,21 +292,6 @@ jobs:
             fi
             grim -t png /tmp/phoc-patches.png
             ls -l /tmp/phoc-patches.png
-            echo "--- the panel is where the panel should be"
-            # The client paints a solid 48,96,160 square at the top left. If the
-            # panel is drawn, the pixel at 10,10 is the panel; if the window took
-            # the whole screen, it is the client's colour. This is the assertion
-            # for the actual symptom: the bar not being drawn.
-            grim -t ppm /tmp/proof.ppm
-            skip=$(head -c 64 /tmp/proof.ppm | awk 'BEGIN{RS="\n"} {n+=length($0)+1; if (NR==3){print n; exit}}')
-            width=$(head -c 64 /tmp/proof.ppm | awk 'BEGIN{RS="\n"} NR==2{print $1; exit}')
-            offset=$(( skip + (10 * width + 10) * 3 ))
-            pixel=$(dd if=/tmp/proof.ppm bs=1 skip=$offset count=3 2>/dev/null | od -An -tu1 | tr -s ' ' | sed 's/^ //; s/ $//')
-            echo "pixel at 10,10: [$pixel], the client's colour is [48 96 160]"
-            if [ "$pixel" = "48 96 160" ]; then
-              echo "FAIL: the client is drawn where the top panel belongs, so the bars are not on screen"
-              exit 1
-            fi
             echo "phoc patches: ok"
           '
 
