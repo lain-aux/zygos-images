@@ -18,6 +18,8 @@
 #     apk-polkit-rs behind its apk backend). gnome-control-center stays: phosh
 #     0.59 depends on it, so removing it removes phosh.
 #   - foot as the terminal, since Console was one of the apps that went
+#   - Bazaar, the store, with Flatpak and the Flathub remote behind it (pinned
+#     to 0.10.1, because 0.10.0's installs fail on a system with no systemd)
 #   - the OpenRC scripts Alpine keeps in separate packages (dbus-openrc,
 #     elogind-openrc, polkit-openrc), so the system bus, logind and polkit
 #     actually start with the container instead of being skipped
@@ -38,7 +40,7 @@ fi
 
 # --- packages ---------------------------------------------------------------
 say "== packages"
-ADD="foot dbus-openrc elogind-openrc polkit-openrc"
+ADD="foot flatpak dbus-openrc elogind-openrc polkit-openrc"
 say "adding: $ADD"
 # apk returns non-zero when a package trigger fails even though the packages
 # went in, so judge by what is installed rather than by apk's exit status.
@@ -77,6 +79,39 @@ for p in gnome-software nautilus gnome-console epiphany gnome-text-editor; do
         say "upgrade-image: $p is still installed; something here depends on it"
     fi
 done
+
+# Bazaar, the store. Alpine 3.25 still carries 0.10.0, whose installs fail on a
+# system with no systemd, and this container has none; 0.10.1 fixes that and is
+# in edge, so the three packages come from edge by URL and are pinned by
+# version. apk verifies Alpine's signature on them, and everything they link is
+# already in the image.
+BAZAAR_BASE=https://dl-cdn.alpinelinux.org/alpine/edge/community/aarch64
+BAZAAR_VERSION=0.10.1-r0
+say "installing Bazaar $BAZAAR_VERSION"
+mkdir -p /tmp/bazaar-pkgs
+bazaar_ok=1
+for p in bazaar bazaar-libs bazaar-lang; do
+    curl -fsSL -o "/tmp/bazaar-pkgs/$p.apk" "$BAZAAR_BASE/$p-$BAZAAR_VERSION.apk" || bazaar_ok=0
+done
+if [ "$bazaar_ok" = 1 ]; then
+    apk add --no-cache /tmp/bazaar-pkgs/bazaar.apk /tmp/bazaar-pkgs/bazaar-libs.apk         /tmp/bazaar-pkgs/bazaar-lang.apk || say "upgrade-image: apk reported an error; checking"
+else
+    say "upgrade-image: could not download Bazaar; is the container online?"
+fi
+rm -rf /tmp/bazaar-pkgs
+if ! apk info -e bazaar >/dev/null 2>&1; then
+    say "upgrade-image: Bazaar is not installed"
+fi
+
+# The Flathub remote, the way a distribution installs one: the repo file in
+# /etc/flatpak/remotes.d, which flatpak picks up as a system remote.
+mkdir -p /etc/flatpak/remotes.d
+if [ ! -s /etc/flatpak/remotes.d/flathub.flatpakrepo ]; then
+    curl -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo         https://dl.flathub.org/repo/flathub.flatpakrepo         || say "upgrade-image: could not fetch the Flathub repo file"
+fi
+if command -v flatpak >/dev/null 2>&1; then
+    flatpak remote-add --system --if-not-exists flathub         https://dl.flathub.org/repo/flathub.flatpakrepo         || say "upgrade-image: flatpak remote-add did not run; the repo file is what counts"
+fi
 
 # --- files ------------------------------------------------------------------
 say "== files"
@@ -187,22 +222,28 @@ if [ -d /tmp/.X11-unix ] || mkdir -p /tmp/.X11-unix 2>/dev/null; then
 fi
 
 # GTK loads icons and images through glycin, and glycin re-executes its loader
-# inside bwrap with --unshare-all and --seccomp. A container has no user
-# namespaces, so that loader dies ("Loader process exited early with status 1")
-# and GTK aborts the whole session - the desktop never comes up. Glycin's own
-# switch is GLYCIN_DISABLE_SANDBOX, and it only honours the literal value
-# "i-know-the-risks" (its NEWS says so; "1" and the newer selector names are
-# ignored by this build). With it, the loader runs in-process.
-export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
-
-# WebKit has the same problem with its own bubblewrap sandbox, and dies at
-# startup without the switch. Nothing in this image is WebKit any more
-# (Epiphany went with the rest of GNOME's apps, and Firefox is not WebKit), but
-# a WebKit browser installed later would hit exactly this, and two exports cost
-# nothing. Two names because the variable was renamed: 2.42+ reads the first,
-# older builds the second.
-export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
-export WEBKIT_FORCE_SANDBOX="${WEBKIT_FORCE_SANDBOX:-0}"
+# inside bwrap with --unshare-all and --seccomp. WebKit does the same with its
+# own sandbox. Both need the kernel to let an unprivileged user create a user
+# namespace; where it does not, the loader dies ("Loader process exited early
+# with status 1") and GTK aborts the whole session, so the desktop never comes
+# up. That is why these switches used to be set unconditionally.
+#
+# Whether namespaces are available is a property of the container, not of this
+# image: Droidspaces has a setting for it, and a container created before it was
+# turned on behaves differently from one created after. So ask bwrap once and
+# only turn the sandboxes off when the answer is no. With namespaces available
+# they stay on, which is what they are for.
+if ! bwrap --unshare-all --dev-bind / / true 2>/dev/null; then
+    # Glycin's own switch is GLYCIN_DISABLE_SANDBOX, and it only honours the
+    # literal value "i-know-the-risks" (its NEWS says so; "1" and the newer
+    # selector names are ignored by this build). With it, the loader runs
+    # in-process.
+    export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+    # WebKit's variable was renamed: 2.42+ reads the first, older builds the
+    # second.
+    export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+    export WEBKIT_FORCE_SANDBOX=0
+fi
 
 # GTK4's default renderer wants GL, and with no GPU under it GTK4 apps die with
 # "lost connection to rendering server" while Phosh reports their startup timed
@@ -424,7 +465,14 @@ export XDG_RUNTIME_DIR=/tmp/xdg-session-test
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 export GSK_RENDERER=cairo
 export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_DESKTOP=phosh XDG_SESSION_TYPE=wayland
-export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+
+# The same probe the launcher makes. Where the kernel allows unprivileged user
+# namespaces the sandboxes stay on and the session has to come up with them;
+# where it does not, glycin's loader dies and GTK takes the session with it, so
+# the test turns that one off exactly as the launcher does.
+if ! bwrap --unshare-all --dev-bind / / true 2>/dev/null; then
+    export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+fi
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -514,13 +562,12 @@ screen-keyboard-enabled=true
 # (sm.puri.phosh was the old name; a section under the old name is silently
 # ignored, which the image smoke test caught).
 app-filter-mode=[]
-# The drawer's pinned apps, by desktop-file id. This image carries no GNOME
-# desktop applications, so the old pins (Nautilus, Console, Text Editor) are
-# gone; what is left is phosh's own settings app, the terminal and the
-# browser. CI checks every id here against the .desktop files in the packed
-# image, so a pin that names an app the image does not have fails the build
-# instead of leaving an empty slot on the home screen.
-favorites=['mobi.phosh.MobileSettings.desktop', 'foot.desktop', 'org.mozilla.firefox-esr.desktop']
+# The drawer's pinned apps, by desktop-file id: phosh's own settings app, the
+# terminal, the browser and the store. The old pins (Nautilus, Console, Text
+# Editor) went with the GNOME app set. CI checks every id here against the
+# .desktop files in the packed image, so a pin that names an app the image does
+# not have fails the build instead of leaving an empty slot on the home screen.
+favorites=['mobi.phosh.MobileSettings.desktop', 'foot.desktop', 'org.mozilla.firefox-esr.desktop', 'io.github.kolunmi.Bazaar.desktop']
 
 [org.gnome.desktop.interface]
 # Nura sets a blue accent because Phosh has no accent-colour support of its
@@ -611,5 +658,8 @@ fi
 say "== done"
 say "Restart the desktop for the new launcher and app set to take effect:"
 say "  leave the session, then run  desktop  again as aux."
-say "There is no app store in this build any more: install packages with apk"
-say "in the terminal (foot)."
+say "The store is Bazaar (Flatpak, Flathub). It needs user namespaces in the"
+say "container: if an app it installs will not start, check"
+say "  bwrap --unshare-all --dev-bind / / true"
+say "and turn them on in Droidspaces if that fails. Alpine packages still come"
+say "from apk in the terminal (foot)."

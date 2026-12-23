@@ -17,12 +17,14 @@
 # The app set is the phosh stack and what phosh itself needs to run, with
 # GNOME's desktop applications gone: no Nautilus, Maps, Weather, Calendar,
 # Clocks, Console, Text Editor, Calculator, Loupe, Papers, Epiphany, Portfolio,
-# Lollypop, no gnome-software and no apk-polkit-rs behind it. The one GNOME
-# desktop app that stays is gnome-control-center, and it stays for a reason
-# that is not a preference: Alpine's phosh 0.59.0-r3 lists it in its own
-# dependencies, because phosh's quick settings open its panels. Removing it
-# removes phosh with it. Everything else in the list below is either phosh
-# itself, a library phosh links, or a daemon a phone session needs.
+# Lollypop, no gnome-software and no apk-polkit-rs behind it. Two GNOME
+# applications stay. gnome-control-center stays for a reason that is not a
+# preference: Alpine's phosh 0.59.0-r3 lists it in its own dependencies,
+# because phosh's quick settings open its panels, and removing it removes
+# phosh with it. Bazaar stays because the owner asked for a store in place of
+# gnome-software, and Bazaar is GNOME's. Everything else in the list below is
+# either phosh itself, a library phosh links, or a daemon a phone session
+# needs.
 
 FROM --platform=linux/arm64 alpine:3.25
 
@@ -81,6 +83,11 @@ RUN echo "@nura ${NURA_REPO}" >> /etc/apk/repositories
 #   font-droid, font-twemoji
 #     the phone font set, and emoji.
 #
+#   flatpak
+#     the Flatpak CLI. Bazaar links libflatpak and does not need it, but a
+#     store is not much use without `flatpak` on the command line, and it is
+#     4.5 MB.
+#
 # Left out on purpose: localsearch, glycin-thumbnailer, gst-thumbnailers and
 # gnome-backgrounds. The first three only exist to index and preview files for
 # a file manager, and this image has none; the fourth ships .jxl wallpapers
@@ -96,7 +103,48 @@ RUN apk add --no-cache \
         gnome-keyring gcr-ssh-agent gvfs glycin-loaders-all \
         gnome-bluetooth iio-sensor-proxy power-profiles-daemon \
         firefox-esr mobile-config-firefox \
+        flatpak \
         grim slurp font-droid font-twemoji
+
+# Bazaar, the app store. It is a GNOME application and it is here because the
+# owner asked for a store in place of gnome-software after the clean build; it
+# is the second of the two GNOME applications in the image, and the reason is
+# written down rather than implied.
+#
+# Alpine 3.25 carries bazaar 0.10.0, and 0.10.0 has a bug that matters here:
+# installs fail on some non-systemd systems (fixed in 0.10.1, which is in
+# edge), and this container has no systemd. So the three bazaar packages are
+# taken from edge by URL and pinned by version, rather than by adding edge as a
+# repository: apk still verifies Alpine's signature on them, every dependency
+# they have is satisfied by 3.25 (libflatpak, appstream, malcontent, libdex,
+# libglycin-gtk4, gtksourceview5, libmd4c are all in 3.25 at the versions they
+# link), and the rest of the image stays on the 3.25 pin. What that costs: one
+# package is a fixed file from a branch the rest of the image is not on, so a
+# 3.25 update to bazaar will not replace it until BAZAAR_VERSION is bumped
+# here.
+ARG BAZAAR_BASE=https://dl-cdn.alpinelinux.org/alpine/edge/community/aarch64
+ARG BAZAAR_VERSION=0.10.1-r0
+RUN set -eux; \
+    cd /tmp; \
+    for p in bazaar bazaar-libs bazaar-lang; do \
+        curl -fsSL -o "$p.apk" "${BAZAAR_BASE}/${p}-${BAZAAR_VERSION}.apk"; \
+    done; \
+    apk add --no-cache /tmp/bazaar.apk /tmp/bazaar-libs.apk /tmp/bazaar-lang.apk; \
+    rm -f /tmp/bazaar*.apk
+
+# The Flathub remote, installed the way a distribution does it: the repo file
+# in /etc/flatpak/remotes.d, which flatpak installs as a system remote the
+# first time it runs, GPG key included. `flatpak remote-add` is belt and
+# braces for images where that already works.
+RUN set -eux; \
+    mkdir -p /etc/flatpak/remotes.d; \
+    curl -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo \
+        https://dl.flathub.org/repo/flathub.flatpakrepo; \
+    test -s /etc/flatpak/remotes.d/flathub.flatpakrepo; \
+    grep -q '^Url=https://dl.flathub.org/repo/' /etc/flatpak/remotes.d/flathub.flatpakrepo; \
+    flatpak remote-add --system --if-not-exists flathub \
+        https://dl.flathub.org/repo/flathub.flatpakrepo \
+        || echo "remote-add could not run at build time; the repo file above is what installs it"
 
 # The wallpaper set Nura ships, taken from the Nura repository itself:
 # nura-artwork-wallpapers is the artwork (/usr/share/wallpapers/nura),
@@ -152,7 +200,7 @@ RUN set -eux; \
 # against the packed rootfs before anything is released.
 RUN set -eux; cd /; \
     { for f in usr/bin/phoc usr/libexec/phosh usr/bin/phosh usr/bin/phosh-osk-stevia \
-               usr/bin/phosh-mobile-settings usr/bin/foot \
+               usr/bin/phosh-mobile-settings usr/bin/foot usr/bin/bazaar usr/bin/flatpak \
                usr/libexec/xdg-desktop-portal-phosh usr/bin/grim usr/bin/xdg-user-dir \
                usr/bin/screenshot; do \
         [ -x "$f" ] && sha256sum "$f"; done; } > /usr/local/share/phosh.sha256; \

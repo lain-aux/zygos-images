@@ -42,6 +42,8 @@ head = """#!/bin/sh
 #     apk-polkit-rs behind its apk backend). gnome-control-center stays: phosh
 #     0.59 depends on it, so removing it removes phosh.
 #   - foot as the terminal, since Console was one of the apps that went
+#   - Bazaar, the store, with Flatpak and the Flathub remote behind it (pinned
+#     to 0.10.1, because 0.10.0's installs fail on a system with no systemd)
 #   - the OpenRC scripts Alpine keeps in separate packages (dbus-openrc,
 #     elogind-openrc, polkit-openrc), so the system bus, logind and polkit
 #     actually start with the container instead of being skipped
@@ -62,7 +64,7 @@ fi
 
 # --- packages ---------------------------------------------------------------
 say "== packages"
-ADD="foot dbus-openrc elogind-openrc polkit-openrc"
+ADD="foot flatpak dbus-openrc elogind-openrc polkit-openrc"
 say "adding: $ADD"
 # apk returns non-zero when a package trigger fails even though the packages
 # went in, so judge by what is installed rather than by apk's exit status.
@@ -101,6 +103,44 @@ for p in gnome-software nautilus gnome-console epiphany gnome-text-editor; do
         say "upgrade-image: $p is still installed; something here depends on it"
     fi
 done
+
+# Bazaar, the store. Alpine 3.25 still carries 0.10.0, whose installs fail on a
+# system with no systemd, and this container has none; 0.10.1 fixes that and is
+# in edge, so the three packages come from edge by URL and are pinned by
+# version. apk verifies Alpine's signature on them, and everything they link is
+# already in the image.
+BAZAAR_BASE=https://dl-cdn.alpinelinux.org/alpine/edge/community/aarch64
+BAZAAR_VERSION=0.10.1-r0
+say "installing Bazaar $BAZAAR_VERSION"
+mkdir -p /tmp/bazaar-pkgs
+bazaar_ok=1
+for p in bazaar bazaar-libs bazaar-lang; do
+    curl -fsSL -o "/tmp/bazaar-pkgs/$p.apk" "$BAZAAR_BASE/$p-$BAZAAR_VERSION.apk" || bazaar_ok=0
+done
+if [ "$bazaar_ok" = 1 ]; then
+    apk add --no-cache /tmp/bazaar-pkgs/bazaar.apk /tmp/bazaar-pkgs/bazaar-libs.apk \
+        /tmp/bazaar-pkgs/bazaar-lang.apk || say "upgrade-image: apk reported an error; checking"
+else
+    say "upgrade-image: could not download Bazaar; is the container online?"
+fi
+rm -rf /tmp/bazaar-pkgs
+if ! apk info -e bazaar >/dev/null 2>&1; then
+    say "upgrade-image: Bazaar is not installed"
+fi
+
+# The Flathub remote, the way a distribution installs one: the repo file in
+# /etc/flatpak/remotes.d, which flatpak picks up as a system remote.
+mkdir -p /etc/flatpak/remotes.d
+if [ ! -s /etc/flatpak/remotes.d/flathub.flatpakrepo ]; then
+    curl -fsSL -o /etc/flatpak/remotes.d/flathub.flatpakrepo \
+        https://dl.flathub.org/repo/flathub.flatpakrepo \
+        || say "upgrade-image: could not fetch the Flathub repo file"
+fi
+if command -v flatpak >/dev/null 2>&1; then
+    flatpak remote-add --system --if-not-exists flathub \
+        https://dl.flathub.org/repo/flathub.flatpakrepo \
+        || say "upgrade-image: flatpak remote-add did not run; the repo file is what counts"
+fi
 
 # --- files ------------------------------------------------------------------
 say "== files"
@@ -151,8 +191,11 @@ fi
 say "== done"
 say "Restart the desktop for the new launcher and app set to take effect:"
 say "  leave the session, then run  desktop  again as aux."
-say "There is no app store in this build any more: install packages with apk"
-say "in the terminal (foot)."
+say "The store is Bazaar (Flatpak, Flathub). It needs user namespaces in the"
+say "container: if an app it installs will not start, check"
+say "  bwrap --unshare-all --dev-bind / / true"
+say "and turn them on in Droidspaces if that fails. Alpine packages still come"
+say "from apk in the terminal (foot)."
 """
 
 out = [head]

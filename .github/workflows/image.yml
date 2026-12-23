@@ -166,6 +166,7 @@ jobs:
             usr/share/glib-2.0/schemas/gschemas.compiled \
             usr/share/glib-2.0/schemas/10_zygone-phosh.gschema.override \
             etc/apk/keys/build.postmarketos.org.rsa.pub \
+            etc/flatpak/remotes.d/flathub.flatpakrepo \
             usr/share/applications
           for f in $(awk '{print $2}' verify/usr/local/share/phosh.sha256); do
             tar -xJf "out/$IMAGE_PHOSH" -C verify "$f"
@@ -202,6 +203,17 @@ jobs:
           # apps, and GNOME's replacement for it is a GNOME app too.
           grep -q '^foot-' verify/etc/image-packages.txt \
             || { echo "the image has no terminal"; exit 1; }
+          # The store and the Flatpak behind it. Bazaar is pinned to edge's
+          # 0.10.1 by URL (3.25 still carries 0.10.0, whose installs fail on a
+          # system with no systemd), so the version is asserted, not just the
+          # package.
+          grep -q '^bazaar-0\.10\.1' verify/etc/image-packages.txt \
+            || { echo "the image has no Bazaar 0.10.1"; exit 1; }
+          grep -q '^flatpak-1\.' verify/etc/image-packages.txt \
+            || { echo "the image has no flatpak"; exit 1; }
+          grep -q '^Url=https://dl.flathub.org/repo/' \
+               verify/etc/flatpak/remotes.d/flathub.flatpakrepo \
+            || { echo "the Flathub remote is not configured"; exit 1; }
           # No GNOME desktop applications. gnome-control-center is the one
           # exception and it is not a preference: phosh 0.59.0-r3 depends on it
           # (its quick settings open its panels), so it is in the image for as
@@ -292,6 +304,7 @@ jobs:
                      /usr/bin/screenshot /usr/bin/xdg-user-dir \
                      /usr/bin/gnome-keyring-daemon /usr/bin/phoc /usr/libexec/phosh \
                      /usr/bin/phosh-mobile-settings /usr/bin/foot \
+                     /usr/bin/bazaar /usr/bin/flatpak /usr/bin/bwrap \
                      /usr/libexec/xdg-desktop-portal \
                      /usr/libexec/xdg-desktop-portal-phosh; do
               test -x "$f" || { echo "the image has no $f"; exit 1; }
@@ -308,6 +321,32 @@ jobs:
             xdg-user-dir PICTURES || true
             echo "--- nura wallpaper"
             ls -l /usr/share/wallpapers/nura/contents/images/
+          '
+
+      # What the launcher decides at runtime, checked where it can be checked.
+      # The launcher probes bwrap and only turns the sandboxes off when the
+      # kernel refuses user namespaces; in Docker they are allowed, so this is
+      # the branch that keeps glycin's and WebKit's sandboxes on. It proves the
+      # image can sandbox, not that the phone can: Droidspaces has its own
+      # switch for namespaces, and `bwrap --unshare-all --dev-bind / / true`
+      # inside the container on the phone is the command that answers it there.
+      - name: The image can sandbox, and it can reach Flathub
+        run: |
+          set -eux
+          docker run --rm --platform linux/arm64 --entrypoint /bin/sh phosh-smoke -c '
+            set -e
+            echo "--- user namespaces"
+            bwrap --unshare-all --dev-bind / / true
+            echo "--- the launcher asks before it disables a sandbox"
+            grep -q "bwrap --unshare-all" /usr/local/bin/desktop
+            if grep -q "^export GLYCIN_DISABLE_SANDBOX" /usr/local/bin/desktop; then
+              echo "the launcher disables glycin unconditionally"; exit 1
+            fi
+            echo "--- flatpak and the Flathub remote"
+            flatpak --version
+            test -s /etc/flatpak/remotes.d/flathub.flatpakrepo
+            flatpak remotes --system || true
+            test -x /usr/bin/bazaar
           '
 
       # Files in the right places are not a session either. Start the image's

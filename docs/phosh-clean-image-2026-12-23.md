@@ -43,8 +43,12 @@ glycin-thumbnailer, gst-thumbnailers.
 **gnome-control-center stays.** Alpine's `phosh-0.59.0-r3` lists it in its own
 dependencies, because phosh's quick settings open its panels. `apk del
 gnome-control-center` takes phosh with it, so the choice is "phosh with
-gnome-control-center" or "no phosh". It is the only GNOME desktop application
-in the image, and the report says so.
+gnome-control-center" or "no phosh".
+
+**Bazaar is the second GNOME application, and it is asked for.** He wanted a
+store in place of gnome-software, and the answer to "is there a phosh/mobile
+alternative" is Bazaar: GNOME's Flatpak store, packaged in Alpine. See the next
+section.
 
 The same dependency list keeps gnome-session, gnome-settings-daemon,
 gnome-shell-schemas, evolution-data-server (phosh links libecal), accountsservice,
@@ -52,6 +56,54 @@ gnome-online-accounts, ibus, xwayland and gnome-control-center's own
 dependencies (colord, cups-pk-helper, malcontent, openrc-settingsd) in the
 image. All of those are libraries or daemons phosh itself uses; none of them is
 an application with a window.
+
+## The store: Bazaar, Flatpak, Flathub
+
+Bazaar (`io.github.kolunmi.Bazaar`, 2.6 MB) is packaged in Alpine, so nothing is
+built here. What it needs is Flatpak, and Flatpak needs a remote.
+
+- **Version.** 3.25 carries bazaar 0.10.0, and 0.10.0 has the bug that matters
+  in this container: its installs fail on some non-systemd systems, fixed in
+  0.10.1. So bazaar, bazaar-libs and bazaar-lang are taken from edge by URL and
+  pinned to 0.10.1-r0. That is not the same as moving to edge: the packages are
+  fixed, signed files, every dependency they have is satisfied by 3.25
+  (libflatpak, appstream, malcontent, libdex, libglycin-gtk4, gtksourceview5,
+  libmd4c), and the rest of the image stays on the 3.25 pin. The cost is that a
+  later 3.25 update to bazaar will not replace it until `BAZAAR_VERSION` is
+  bumped here.
+- **Size in the image.** Bazaar, bazaar-libs, bazaar-lang, flatpak and the few
+  libraries that were not already there (gtksourceview5, libdex, libglycin-gtk4,
+  libatomic, libucontext, md4c-libs) come to about 11 MB installed. Almost
+  everything Bazaar links is already in the image because the portals and
+  gnome-control-center pull it: libflatpak, ostree, webkit2gtk-6.0, appstream,
+  malcontent, bubblewrap, xdg-dbus-proxy.
+- **Size in the container.** This is the real cost, and it is not the image's:
+  every Flatpak app needs a runtime, and the first install pulls
+  `org.gnome.Platform` (51 on Flathub, 415 MiB to download, more once unpacked).
+  The sparse image recommendation goes from 6 GB to 12 GB.
+- **Flathub.** `/etc/flatpak/remotes.d/flathub.flatpakrepo` is written at build
+  time, the way a distribution ships a remote: flatpak installs it as a system
+  remote on first run, GPG key included. `flatpak remote-add --system` is tried
+  too, and the repo file is what counts if it cannot run.
+- **The thing that decides whether any of it works: user namespaces.** Flatpak
+  runs apps inside bubblewrap, and bubblewrap 0.12+ has no setuid mode (Alpine
+  3.25 ships 0.13.1), so it needs the kernel to let an unprivileged user create
+  a user namespace. Droidspaces has a switch for that. `bwrap --unshare-all
+  --dev-bind / / true` inside the container answers it: exit 0 and Flatpak
+  works, "Creating new namespace failed" and Bazaar installs apps that cannot
+  start.
+
+## The sandbox switches are now conditional
+
+`desktop` used to set `GLYCIN_DISABLE_SANDBOX` and
+`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` unconditionally, because a container
+without user namespaces kills glycin's loader and GTK aborts the session. That
+was true of the container, not of the image, and it turned the sandboxes off
+even where they would have worked. Now the launcher runs the same bwrap probe
+once and only disables the sandboxes when the probe fails, so a container with
+namespaces gets real sandboxes and one without still comes up. The session gate
+in CI makes the same probe, so it tests the branch the container it runs in
+actually takes.
 
 ## Replacements, where a replacement exists
 
@@ -96,7 +148,7 @@ an application with a window.
 - **The three proven fixes stay**: the keyboard's completion engine off as a
   schema default (plus the delta write and the CI assertion), the
   `GALLIUM_DRIVER` guard in the launcher, and the root-session guard in the
-  launcher.
+  launcher. The two sandbox switches are no longer unconditional; see above.
 - **The session gate stays**, and now opens the terminal too: it starts the
   image's own session headless, checks that the keyboard owns `sm.puri.OSK0`,
   that Mobile Settings launches, that foot comes up, and that `screenshot`
@@ -107,7 +159,8 @@ an application with a window.
 The phosh job fails, and nothing reaches the release, unless the packed rootfs
 holds: the launcher, the session script and `screenshot` byte for byte as
 written; the compiled schemas; every file in `/usr/local/share/phosh.sha256`;
-the phosh stack at 0.59 with stevia and Mobile Settings; foot; the portals and
+the phosh stack at 0.59 with stevia and Mobile Settings; foot; Bazaar at 0.10.1
+with flatpak and the Flathub repo file; the portals and
 `phrosh`'s file chooser; the Nura wallpaper; the `@nura` repository; the three
 service scripts; no `xdg-desktop-portal-wlr`; none of the removed GNOME
 applications; a `.desktop` file for every drawer pin; and an aarch64 phoc.

@@ -13,7 +13,14 @@ export XDG_RUNTIME_DIR=/tmp/xdg-session-test
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 export GSK_RENDERER=cairo
 export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_DESKTOP=phosh XDG_SESSION_TYPE=wayland
-export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+
+# The same probe the launcher makes. Where the kernel allows unprivileged user
+# namespaces the sandboxes stay on and the session has to come up with them;
+# where it does not, glycin's loader dies and GTK takes the session with it, so
+# the test turns that one off exactly as the launcher does.
+if ! bwrap --unshare-all --dev-bind / / true 2>/dev/null; then
+    export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+fi
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
