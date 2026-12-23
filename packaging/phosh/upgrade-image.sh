@@ -78,6 +78,19 @@ case "${1:-}" in
         no_phoc_ini=1 ;;
 esac
 
+# A root session half works, and the half that does not looks like a different
+# bug every time: Files refuses to start ("Running as root is not supported"),
+# Software refuses too, and anything that writes to the home directory writes
+# to root's. The desktop is meant for the user the image creates, so say so and
+# stop rather than let it come up broken.
+if [ "$(id -u)" = 0 ]; then
+    echo "desktop: this starts the desktop for the user 'aux', and it was started as root." >&2
+    echo "desktop: run it as that user instead:   su aux -c desktop" >&2
+    echo "desktop: as root, Files and Software refuse to start, so the desktop" >&2
+    echo "desktop: comes up looking broken in ways that are not bugs." >&2
+    exit 1
+fi
+
 if [ -r /run/zygone/env ]; then . /run/zygone/env; fi
 
 # wlroots puts the keyboard keymap in XDG_RUNTIME_DIR and writes 64 KiB there.
