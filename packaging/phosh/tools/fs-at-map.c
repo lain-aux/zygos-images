@@ -67,8 +67,12 @@ int main(void) {
   xdg_toplevel_add_listener(toplevel, &tl_listener, NULL);
   xdg_toplevel_set_title(toplevel, "fs-at-map");
   xdg_toplevel_set_app_id(toplevel, "fs-at-map");
-  /* The point of this client: ask for fullscreen before anything is mapped. */
-  xdg_toplevel_set_fullscreen(toplevel, NULL);
+  /* The point of this client: ask for a state before anything is mapped.
+   * FS_AT_MAP_MAXIMIZE=1 asks to be maximized, otherwise fullscreen. */
+  if (getenv("FS_AT_MAP_MAXIMIZE"))
+    xdg_toplevel_set_maximized(toplevel);
+  else
+    xdg_toplevel_set_fullscreen(toplevel, NULL);
   wl_surface_commit(surface);           /* initial commit, no buffer */
   fprintf(stderr, "fs-at-map: requested fullscreen before the first commit\n");
 
