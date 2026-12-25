@@ -1,0 +1,150 @@
+# Build the NixOS Plasma Mobile aarch64 rootfs for Droidspaces.
+#
+# Commit this file as .github/workflows/zygos-nixos-image.yml and the config as
+# nixos/config.nix, then run it from the Actions tab (workflow_dispatch).
+# It needs no secrets.
+#
+# It builds the image delivered on 2026-12-25:
+#   plasma-mobile-zygone-nixos-aarch64.tar.gz
+#   sha256 eb95bf8ea61983b6f63712ed65a27559a9042383c21b2cb6a5863641336024bb
+#   size   3,161,725,642 bytes
+#
+# The runner is x86_64, so aarch64 code runs through qemu-user (binfmt). Only what
+# is missing from cache.nixos.org gets built locally; the rest is substituted, which
+# is why this fits well inside the 6 hour job cap.
+#
+# Storage caveat, from GitHub's own docs: included artifact storage is 500 MB (Free),
+# 1 GB (Pro), 2 GB (Team), 50 GB (Enterprise), and support cannot raise it. This
+# tarball is 3.16 GB, so on Free/Pro/Team the upload step will exceed the included
+# storage. The build and the sha256 in the run summary still succeed.
+
+name: NixOS Plasma Mobile image (aarch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nixpkgs-rev:
+        description: nixpkgs commit to build from (nixos-25.11)
+        required: false
+        default: b6018f87da91d19d0ab4cf979885689b469cdd41
+      retention-days:
+        description: Artifact retention in days (1-90 public, 1-400 private)
+        required: false
+        default: "14"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+                      /usr/local/lib/node_modules /usr/share/swift || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=https://github.com/NixOS/nixpkgs/archive/${{ inputs.nixpkgs-rev }}.tar.gz
+          extra_nix_config: |
+            extra-platforms = aarch64-linux
+            experimental-features = nix-command flakes
+            substituters = https://cache.nixos.org
+            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+            max-jobs = 4
+            cores = 0
+
+      - name: Register qemu-user for aarch64
+        run: |
+          set -euo pipefail
+          docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+          ls /proc/sys/fs/binfmt_misc/ | grep -i aarch64
+
+      - name: Check the configuration is present
+        run: |
+          set -euo pipefail
+          test -f nixos/config.nix
+          grep -q 'plasma-mobile' nixos/config.nix
+          echo "building from nixos/config.nix at ${{ github.sha }}"
+
+      - name: Build the system closure
+        run: |
+          set -euo pipefail
+          nix-build '<nixpkgs/nixos>' --arg configuration ./nixos/config.nix \
+            -A config.system.build.toplevel -o result
+          readlink -f result
+          df -h /
+
+      - name: Assemble the rootfs
+        run: |
+          set -euo pipefail
+          SYS=$(readlink -f result)
+          R="$PWD/rootfs"
+          rm -rf "$R"
+          mkdir -p "$R"/nix/store "$R"/nix/var/nix/profiles "$R"/etc \
+                   "$R"/var/tmp "$R"/var/log "$R"/var/lib "$R"/tmp "$R"/run \
+                   "$R"/root "$R"/home "$R"/proc "$R"/sys "$R"/dev "$R"/usr/bin "$R"/bin
+          chmod 1777 "$R/tmp" "$R/var/tmp"
+
+          CLOSURE="$PWD/closure.txt"
+          nix-store -qR "$SYS" | sed 's|^/nix/store/||' > "$CLOSURE"
+          echo "store paths: $(wc -l < "$CLOSURE")"
+          ( cd /nix/store && tar -cf - -T "$CLOSURE" ) | tar -C "$R/nix/store" -xf -
+
+          cp -a "$SYS/etc/." "$R/etc/" 2>/dev/null || true
+          ln -sfn "$SYS/etc" "$R/etc/static"
+          ln -sfn "$SYS" "$R/nix/var/nix/profiles/system"
+          ln -sfn /nix/var/nix/profiles/system "$R/run/current-system"
+          ln -sfn /nix/var/nix/profiles/system/init "$R/init"
+          ln -sfn /run/current-system/sw/bin/sh "$R/bin/sh"
+          ln -sfn /run/current-system/sw/bin/bash "$R/bin/bash"
+          ln -sfn /run/current-system/sw/bin/env "$R/bin/env"
+
+          test -e "$R/init"
+          test -f "$R/etc/zygone-desktop"
+          du -sh "$R"
+
+      - name: Package the image
+        run: |
+          set -euo pipefail
+          NAME=plasma-mobile-zygone-nixos-aarch64.tar.gz
+          tar -C rootfs -cf - . | gzip -1 > "$NAME"
+          ls -l "$NAME"
+          sha256sum "$NAME" | tee sha256.txt
+          SIZE=$(stat -c %s "$NAME")
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          {
+            echo "## NixOS Plasma Mobile aarch64 image"
+            echo
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| file | $NAME |"
+            echo "| bytes | $SIZE |"
+            echo "| sha256 | \`$(cut -d' ' -f1 sha256.txt)\` |"
+            echo "| nixpkgs | \`${{ inputs.nixpkgs-rev }}\` (nixos-25.11) |"
+            echo "| system | \`$(readlink -f result)\` |"
+            echo
+            echo "Import as a rootfs tarball in Droidspaces. Accounts aux (uid 1000) and root, both password 1234."
+            echo "Start the desktop with /etc/zygone-desktop inside the container, with WAYLAND_DISPLAY=/run/zygone/wayland-0."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the image as an artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: plasma-mobile-zygone-nixos-aarch64
+          path: plasma-mobile-zygone-nixos-aarch64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention-days }}
