@@ -440,10 +440,37 @@ jobs:
           rm -rf verify && mkdir verify
           tar -xJf "out/$IMAGE_ZTMETRO" -C verify \
             usr/local/share/ztmetro.sha256 usr/local/bin/desktop usr/local/bin/ztmetro \
-            etc/ztos-commit
+            usr/local/bin/ztapps usr/local/bin/ztsettings etc/ztos-commit \
+            etc/skel/.config/ztmetro/config etc/skel/.config/ztmetro/tiles \
+            usr/local/share/backgrounds/ztos/default.jpg \
+            etc/sudoers.d/10-ztos-nopasswd usr/local/share/fonts/segoe/seguisym.ttf
           ( cd verify && sha256sum -c usr/local/share/ztmetro.sha256 )
           test "$(cat verify/etc/ztos-commit)" = "$ZTOS_COMMIT" \
             || { echo "the image is not the ztOS commit we built"; exit 1; }
+          # the two programs the session needs beside the shell, built from the
+          # same tree: ztapps keeps the app list and the icon masks, ztsettings
+          # is what the control centre's Settings button launches
+          for b in ztapps ztsettings; do
+            test -x "verify/usr/local/bin/$b" || { echo "$b is not in the image"; exit 1; }
+            od -An -tx1 -j18 -N2 "verify/usr/local/bin/$b" | tr -d ' \n' | grep -qx 'b700' \
+              || { echo "$b is not aarch64"; exit 1; }
+          done
+          strings -a verify/usr/local/bin/ztsettings | grep -q 'ztsettings' \
+            || { echo "ztsettings is not ztsettings"; exit 1; }
+          # the Start config names a background that is really there, and the
+          # sudo rule is the non-interactive one, at the mode sudo insists on
+          grep -q 'start_wallpaper = /usr/local/share/backgrounds/ztos/default.jpg' \
+            verify/etc/skel/.config/ztmetro/config \
+            || { echo "the skel config does not point at the background in the image"; exit 1; }
+          test -s verify/usr/local/share/backgrounds/ztos/default.jpg \
+            || { echo "no background in the image"; exit 1; }
+          grep -q '^%wheel ALL=(ALL:ALL) NOPASSWD: ALL$' verify/etc/sudoers.d/10-ztos-nopasswd \
+            || { echo "no NOPASSWD rule for wheel"; exit 1; }
+          test "$(stat -c %a verify/etc/sudoers.d/10-ztos-nopasswd)" = "440" \
+            || { echo "the sudoers drop-in is not 0440"; exit 1; }
+          test -s verify/usr/local/share/fonts/segoe/seguisym.ttf \
+            || { echo "the Segoe UI Symbol font is missing"; exit 1; }
+          head -2 verify/etc/skel/.config/ztmetro/tiles
           test "$(sha256sum packaging/ztmetro/desktop | cut -d' ' -f1)" = \
                "$(sha256sum verify/usr/local/bin/desktop | cut -d' ' -f1)" \
             || { echo "the image does not hold the launcher we wrote"; exit 1; }

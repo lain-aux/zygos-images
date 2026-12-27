@@ -171,6 +171,41 @@ passed into the container (Droidspaces Mali passthrough) to have a chance; that 
 launcher says so when `/dev/dri` is missing. Treat this image as built and startable, not as a working
 desktop.
 
+**What the ztMETRO image carries, and why it carries more than the shell.** The first builds of this
+image ran `make ztmetro` and installed that one binary. ztOS is not one binary: the shell reads files
+that the rest of its install puts there, and without them the session comes up with a black Start, no
+app list and a Settings button that does nothing. So the image now builds and installs, from the same
+pinned ztOS commit as the shell:
+
+- `/usr/local/bin/ztapps`, which keeps the list of installed applications in `~/.cache/ztmetro/apps`
+  and the icon masks in `~/.cache/ztmetro/icons/*.a8` that Start's pinned tiles and the app list draw.
+- `/usr/local/bin/ztsettings`, the binary the control centre's Settings button launches.
+- `/etc/skel/.config/ztmetro/{config,tiles}`, so a user created with `useradd -m` starts with the
+  shell's settings and its Start tiles. The tiles name only what this image installs (Settings and
+  `foot`); a tile whose command is absent does nothing when tapped, which is worse than no tile.
+- The Segoe UI fonts and `45-ztos-segoe.conf` from the ztOS overlay, carried with their EULA. The
+  shell asks for "Segoe UI" by name, and its tile glyphs are Segoe UI Symbol codepoints, so without
+  `seguisym.ttf` the tiles draw as empty boxes.
+- One plain background at `/usr/local/share/backgrounds/ztos/default.jpg`, named in the skel config's
+  `start_wallpaper` and `lock_wallpaper`. ztOS's own default points at `/usr/local/share/backgrounds/
+  ztos/Lumia Cyan/Background_01.jpg`; those photos are Microsoft's and Nokia's, they are not in the
+  ztOS repository (only the generator, `os/wallpapers/make-wallpapers.py`, is), and the image is
+  built offline, so the Lumia paths stay absent here. Put the media pack in and the config line is
+  the only thing to change.
+- `sudo`, with `%wheel` and `#1000` set to `NOPASSWD: ALL` in `/etc/sudoers.d/10-ztos-nopasswd`
+  (0440, validated with `visudo -c`). The container user has no password, so a sudo prompt is a hang
+  rather than a question; the build proves the rule by running `sudo -n true` as `aux`, not by
+  reading the file back. `#1000` is there because zygone may create the desktop user itself, with a
+  name this build cannot know.
+
+CI fails the job unless the packed image holds all of it: both binaries are aarch64 and executable,
+the skel config names a background that exists in the image, the sudoers drop-in is the non-interactive
+rule at mode 0440, and the symbol font is there.
+
+(The shell still needs a GPU for its own drawing in this image. The Distros app on the phone injects
+a wlroots built with a shared-memory output path, `WLR_RENDERER_SHM=1`, which is how ztMETRO draws
+there without `/dev/dri`.)
+
 ## The NixOS Plasma Mobile image
 
 `plasma-mobile-zygone-nixos-aarch64.tar.gz` is KDE Plasma Mobile on NixOS, built from
