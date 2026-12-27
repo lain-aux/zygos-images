@@ -42,6 +42,9 @@ RUN set -eux; cd /src/ztos/ztmetro; \
 
 COPY packaging/ztmetro/desktop packaging/ztmetro/desktop-fix-shm /usr/local/bin/
 # The rest of what ztOS installs, the way ztOS's own image builder lays it down
+# (its sudoers drop-ins arrive from git at 0644, so they are set to the 0440 sudo
+# insists on here, exactly as build.py:379 does, and 99-ztos-alarm is renamed to
+# this image's user the way build.py:381 does)
 # (installer/ztos_installer/build.py: cp -a os/overlay/. $R/ and the same for
 # rootfs/overlay): the skel config and its Start tiles, the Segoe UI fonts and
 # their fontconfig rule, the sounds, the session script, the user templates.
@@ -52,6 +55,8 @@ RUN set -eux; \
     cp -a /tmp/overlay-os/. /; \
     cp -a /tmp/overlay-rootfs/. /; \
     rm -rf /tmp/overlay-os /tmp/overlay-rootfs; \
+    chmod 0440 /etc/sudoers.d/* 2>/dev/null || true; \
+    if [ -f /etc/sudoers.d/99-ztos-alarm ]; then sed -i 's/^alarm /aux /' /etc/sudoers.d/99-ztos-alarm; fi; \
     chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
     echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
     useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd; \

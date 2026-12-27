@@ -26,7 +26,7 @@
 set -eu
 
 REPO=lain-aux/zygos-images
-TAG=v0.2.3-ztos-1
+TAG=${ZTOS_IMAGE_TAG:-v0.2.3-ztos-2}
 ASSET=ztmetro-zygone-archarm-aarch64.tar.xz
 URL="https://github.com/$REPO/releases/download/$TAG/$ASSET"
 
