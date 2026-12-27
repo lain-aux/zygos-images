@@ -1,6 +1,0 @@
-# ztMETRO Start: size | colour | label | icon | command
-# Only what this image actually installs: Settings (ztsettings) and a terminal
-# (foot). The ztOS skel lists six; the other four are not in this image, and a
-# tile whose command is missing does nothing when tapped.
-medium | accent | Settings | gear | ztsettings
-medium | accent | Terminal | terminal | foot

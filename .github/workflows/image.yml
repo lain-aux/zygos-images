@@ -470,7 +470,6 @@ jobs:
             || { echo "the sudoers drop-in is not 0440"; exit 1; }
           test -s verify/usr/local/share/fonts/segoe/seguisym.ttf \
             || { echo "the Segoe UI Symbol font is missing"; exit 1; }
-          head -2 verify/etc/skel/.config/ztmetro/tiles
           test "$(sha256sum packaging/ztmetro/desktop | cut -d' ' -f1)" = \
                "$(sha256sum verify/usr/local/bin/desktop | cut -d' ' -f1)" \
             || { echo "the image does not hold the launcher we wrote"; exit 1; }

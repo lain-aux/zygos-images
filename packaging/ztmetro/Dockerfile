@@ -14,49 +14,68 @@ RUN echo 'Server = http://mirror.archlinuxarm.org/$arch/$repo' > /etc/pacman.d/m
 RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && grep -n '^DisableSandbox' /etc/pacman.conf
 RUN pacman-key --init && pacman-key --populate archlinuxarm
 RUN pacman -Syu --noconfirm --needed
-# ztapps and ztsettings link the same libraries as the shell, plus zlib (the
-# store's json reader). foot is the one GUI program this image ships, so the
-# Start tiles and the app list have something real behind them; sudo is what a
-# desktop app or a script calls, and it must not stop on a password prompt.
+# What ztOS's own Makefile needs to build the session and its apps, and what
+# those programs link at run time. gnome-terminal is ztOS's terminal: the skel's
+# Start tiles name it. sudo is what a desktop app or a script calls, and it must
+# not stop on a password prompt (see the rule below).
 RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
       wlroots0.20 wayland wayland-protocols libxkbcommon cairo pango librsvg \
       gdk-pixbuf2 pixman libdrm mesa libpulse polkit json-c libsecret \
-      fontconfig ttf-dejavu zlib sudo foot
+      fontconfig ttf-dejavu zlib libsodium openssl sqlite curl \
+      sudo gnome-terminal
 
 ARG ZTOS_COMMIT=unknown
-COPY ztos/ztmetro /src/ztmetro
-# The shell, and the two programs the session needs beside it: ztapps keeps the
-# list of installed applications and their icon masks (~/.cache/ztmetro/apps and
-# ~/.cache/ztmetro/icons/*.a8), which is what Start's pinned tiles and the app
-# list draw; ztsettings is what the control centre's Settings button launches.
-RUN set -eux; cd /src/ztmetro; \
-    make -j"$(nproc)" ztmetro apps/ztapps settings/ztsettings; \
-    install -m 755 ztmetro /usr/local/bin/ztmetro; \
-    install -m 755 apps/ztapps /usr/local/bin/ztapps; \
-    install -m 755 settings/ztsettings /usr/local/bin/ztsettings; \
-    cd /; sha256sum usr/local/bin/ztmetro usr/local/bin/ztapps usr/local/bin/ztsettings \
+COPY ztos /src/ztos
+# ztOS's own build and its own install target, unmodified: every program the
+# session ships (the shell, ztapps, ztsettings, ztfiles, ztdevices, the store,
+# the phone apps, the daemons), their .desktop files, their icons, their systemd
+# units and their docs. Nothing is chosen by hand here.
+RUN set -eux; cd /src/ztos/ztmetro; \
+    make -j"$(nproc)" all; \
+    make install; \
+    cd /; \
+    sha256sum usr/local/bin/ztmetro usr/local/bin/ztapps usr/local/bin/ztsettings \
       > /usr/local/share/ztmetro.sha256; \
     cat /usr/local/share/ztmetro.sha256; \
+    ls /usr/local/bin | wc -l; \
     rm -rf /src
 
 COPY packaging/ztmetro/desktop packaging/ztmetro/desktop-fix-shm /usr/local/bin/
-RUN set -eux; chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
-    echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
-    useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd
-
-# The rest of what the session reads, from the same ztOS tree as the shell:
-# the Start config (with a wallpaper that exists here), the Segoe UI fonts the
-# shell asks for by name, and one plain background. The Lumia photo set is a
-# separate media pack in ztOS and is deliberately not faked here.
-COPY packaging/ztmetro/skel /etc/skel
+# The rest of what ztOS installs, the way ztOS's own image builder lays it down
+# (installer/ztos_installer/build.py: cp -a os/overlay/. $R/ and the same for
+# rootfs/overlay): the skel config and its Start tiles, the Segoe UI fonts and
+# their fontconfig rule, the sounds, the session script, the user templates.
+COPY ztos/os/overlay /tmp/overlay-os
+COPY ztos/rootfs/overlay /tmp/overlay-rootfs
 COPY packaging/ztmetro/wallpapers/default.jpg /usr/local/share/backgrounds/ztos/default.jpg
-COPY ztos/os/overlay/usr/local/share/fonts/segoe /usr/local/share/fonts/segoe
-COPY ztos/os/overlay/etc/fonts/conf.d/45-ztos-segoe.conf /etc/fonts/conf.d/
-RUN set -eux; fc-cache -f >/dev/null; \
-    mkdir -p /home/aux/.config; \
-    cp -a /etc/skel/.config/ztmetro /home/aux/.config/; \
+RUN set -eux; \
+    cp -a /tmp/overlay-os/. /; \
+    cp -a /tmp/overlay-rootfs/. /; \
+    rm -rf /tmp/overlay-os /tmp/overlay-rootfs; \
+    chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
+    echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
+    useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd; \
+    fc-cache -f >/dev/null; \
+    ls -l /usr/local/share/fonts/segoe | head -4; \
+    ls /etc/skel/.config/ztmetro
+
+# One deliberate change to ztOS's own skel config, and it is the wallpaper: ztOS
+# points Start and the lock screen at the Lumia photo set, which is a separate
+# media pack (os/wallpapers/make-wallpapers.py, from the OneDrive pack) that
+# this image cannot carry. It names the plain background in the image instead,
+# so the home is not black and nobody mistakes it for the Lumia set.
+RUN set -eux; \
+    for f in /etc/skel/.config/ztmetro/config /home/aux/.config/ztmetro/config; do \
+      mkdir -p "$(dirname "$f")"; \
+      touch "$f"; \
+      sed -i '/^[[:space:]]*\(start\|lock\)_wallpaper[[:space:]]*=/d' "$f"; \
+      printf '%s\n' \
+        'start_wallpaper = /usr/local/share/backgrounds/ztos/default.jpg' \
+        'lock_wallpaper = /usr/local/share/backgrounds/ztos/default.jpg' >> "$f"; \
+    done; \
+    cp -a /etc/skel/.config/ztmetro/tiles /home/aux/.config/ztmetro/tiles; \
     chown -R aux:aux /home/aux/.config; \
-    ls -l /usr/local/share/backgrounds/ztos /etc/skel/.config/ztmetro /home/aux/.config/ztmetro
+    cat /etc/skel/.config/ztmetro/config
 
 # sudo: the binary is already installed above; the rule comes next, at 0440, and
 # is validated before the build is allowed to continue. The container user has
@@ -79,8 +98,8 @@ RUN set -eux; \
 # The app list and the icon masks, built once here so a fresh container starts
 # with rows in the list even before ztapps runs inside the session.
 RUN set -eux; su -s /bin/sh aux -c 'HOME=/home/aux ztapps --once' || true; \
-    ls -l /home/aux/.cache/ztmetro 2>/dev/null || true; \
-    ls /home/aux/.cache/ztmetro/icons 2>/dev/null | head || true
+    wc -l /home/aux/.cache/ztmetro/apps 2>/dev/null || true; \
+    ls /home/aux/.cache/ztmetro/icons 2>/dev/null | wc -l
 
 CMD ["/bin/sh"]
 
