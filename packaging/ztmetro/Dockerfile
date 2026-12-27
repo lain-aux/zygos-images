@@ -23,7 +23,7 @@ RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
       gdk-pixbuf2 pixman libdrm mesa libpulse polkit json-c libsecret \
       fontconfig ttf-dejavu zlib libsodium openssl sqlite curl \
       sudo gnome-terminal \
-      libdisplay-info libliftoff libseat systemd-libs
+      libdisplay-info libliftoff seatd systemd-libs
 
 ARG ZTOS_COMMIT=unknown
 COPY ztos /src/ztos

@@ -26,7 +26,7 @@
 set -eu
 
 REPO=lain-aux/zygos-images
-TAG=${ZTOS_IMAGE_TAG:-v0.2.3-ztos-3}
+TAG=${ZTOS_IMAGE_TAG:-v0.2.3-ztos-6}
 ASSET=ztmetro-zygone-archarm-aarch64.tar.xz
 URL="https://github.com/$REPO/releases/download/$TAG/$ASSET"
 
@@ -118,7 +118,7 @@ tar -xJf "$TAR" -C / \
 # well: without libdisplay-info the shell dies at load with "error while loading
 # shared libraries" and no desktop. Install them if pacman is here.
 if command -v pacman >/dev/null 2>&1; then
-    pacman -S --noconfirm --needed libdisplay-info libliftoff libseat systemd-libs \
+    pacman -S --noconfirm --needed libdisplay-info libliftoff seatd systemd-libs \
         >/dev/null 2>&1 || say "note: could not add the wlroots runtime libraries; checking anyway"
 fi
 for so in libdisplay-info.so.3 libliftoff.so.0 libseat.so.1 libudev.so.1; do
