@@ -45,7 +45,10 @@ RUN set -eux; cd /src/ztos/ztmetro; \
 # desktop that does not start: the phone's app puts its own shared-memory
 # wlroots in front of the distro's, so this image has to satisfy that library's
 # dependencies too, not only the distro package's. libdisplay-info is exactly
-# how the first build of this image got through and then failed to start.
+# how the first build of this image got through and then failed to start: the
+# fork needed soname .so.3 and Arch Linux ARM ships .so.4 (libdisplay-info
+# 0.4.0), so the fork is now built against the image's own version and this
+# list names the soname the image really has.
 RUN set -eux; \
     missing=0; \
     check() { \
@@ -56,7 +59,7 @@ RUN set -eux; \
     for w in /usr/lib/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so.0 /usr/lib64/libwlroots-0.20.so; do \
       if [ -e "$w" ]; then check "$w"; fi; \
     done; \
-    for so in libdisplay-info.so.3 libliftoff.so.0 libseat.so.1 libudev.so.1 \
+    for so in libdisplay-info.so.4 libliftoff.so.0 libseat.so.1 libudev.so.1 \
               libvulkan.so.1 libgbm.so.1 libEGL.so.1 libGLESv2.so.2 libinput.so.10 \
               libwayland-server.so.0 libwayland-client.so.0 libxkbcommon.so.0 \
               libpixman-1.so.0 libdrm.so.2 libxcb.so.1; do \
