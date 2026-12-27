@@ -411,6 +411,17 @@ jobs:
           git log --oneline -1
           ls ztmetro | head
 
+      # The library the phone's app injects in place of the distro's wlroots.
+      # Pinned by tag and checked by sha256: the image's build guard reads this
+      # file's DT_NEEDED and fails if the image cannot resolve any of it.
+      - name: Fetch the shared-memory wlroots the phone injects
+        run: |
+          set -eux
+          mkdir -p packaging/ztmetro/wlroots
+          curl -fL -o packaging/ztmetro/wlroots/libwlroots-0.20.so \
+            https://github.com/lain-aux/wlroots/releases/download/v0.20.3-distros-9/libwlroots-0.20.so
+          echo "e1513920aadfb994a27492312783e82d6c312c716db7f376bf8c7cf1d0f99fb1  packaging/ztmetro/wlroots/libwlroots-0.20.so" | sha256sum -c -
+
       - name: Build the ztMETRO image
         run: |
           set -eux

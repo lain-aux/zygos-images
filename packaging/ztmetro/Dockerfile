@@ -41,6 +41,12 @@ RUN set -eux; cd /src/ztos/ztmetro; \
     ls /usr/local/bin | wc -l; \
     rm -rf /src
 
+# The phone's app puts its own shared-memory wlroots in front of the distro's
+# at /usr/local/lib/distros-wlroots, so what has to resolve here is THAT
+# library's DT_NEEDED list, not the distro package's. It is fetched by the
+# workflow at a pinned tag and checked against its sha256 before it gets here.
+COPY packaging/ztmetro/wlroots/libwlroots-0.20.so /tmp/injected-wlroots.so
+
 # A missing shared library must fail the build, not reach the phone as a
 # desktop that does not start: the phone's app puts its own shared-memory
 # wlroots in front of the distro's, so this image has to satisfy that library's
@@ -59,14 +65,13 @@ RUN set -eux; \
     for w in /usr/lib/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so.0 /usr/lib64/libwlroots-0.20.so; do \
       if [ -e "$w" ]; then check "$w"; fi; \
     done; \
-    for so in libdisplay-info.so.4 libliftoff.so.0 libseat.so.1 libudev.so.1 \
-              libvulkan.so.1 libgbm.so.1 libEGL.so.1 libGLESv2.so.2 libinput.so.10 \
-              libwayland-server.so.0 libwayland-client.so.0 libxkbcommon.so.0 \
-              libpixman-1.so.0 libdrm.so.2 libxcb.so.1; do \
+    for so in $(readelf -d /tmp/injected-wlroots.so | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do \
+      case "$so" in ld-linux*|ld64*) continue ;; esac; \
       if ! ldconfig -p | grep -q -- "$so"; then \
         echo "MISSING $so: the shared-memory wlroots the phone injects needs it"; missing=1; \
       fi; \
     done; \
+    echo "the injected wlroots' own DT_NEEDED list is what was checked above"; \
     [ "$missing" = 0 ] || exit 1; \
     echo "every shared library these programs need resolves in this image"
 
