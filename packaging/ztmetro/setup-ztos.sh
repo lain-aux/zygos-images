@@ -26,7 +26,7 @@
 set -eu
 
 REPO=lain-aux/zygos-images
-TAG=${ZTOS_IMAGE_TAG:-v0.2.3-ztos-2}
+TAG=${ZTOS_IMAGE_TAG:-v0.2.3-ztos-3}
 ASSET=ztmetro-zygone-archarm-aarch64.tar.xz
 URL="https://github.com/$REPO/releases/download/$TAG/$ASSET"
 
@@ -112,6 +112,25 @@ tar -xJf "$TAR" -C / \
 
 [ -x /usr/local/bin/ztapps ] || die "ztapps did not arrive"
 [ -x /usr/local/bin/ztsettings ] || die "ztsettings did not arrive"
+
+# The phone's app puts its own shared-memory wlroots in front of this
+# container's, so the container has to satisfy that library's dependencies as
+# well: without libdisplay-info the shell dies at load with "error while loading
+# shared libraries" and no desktop. Install them if pacman is here.
+if command -v pacman >/dev/null 2>&1; then
+    pacman -S --noconfirm --needed libdisplay-info libliftoff libseat systemd-libs \
+        >/dev/null 2>&1 || say "note: could not add the wlroots runtime libraries; checking anyway"
+fi
+for so in libdisplay-info.so.3 libliftoff.so.0 libseat.so.1 libudev.so.1; do
+    ldconfig -p 2>/dev/null | grep -q -- "$so" || say "warning: $so is missing; the injected wlroots needs it"
+done
+for f in /usr/local/bin/ztmetro /usr/local/bin/ztapps /usr/local/bin/ztsettings; do
+    [ -x "$f" ] || continue
+    if ldd "$f" 2>/dev/null | grep -q 'not found'; then
+        say "warning: $f still has unresolved libraries:"
+        ldd "$f" 2>/dev/null | grep 'not found'
+    fi
+done
 
 # Fonts, so the shell's own faces are the ones it asks for by name.
 if command -v fc-cache >/dev/null 2>&1; then

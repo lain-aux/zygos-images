@@ -22,7 +22,8 @@ RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
       wlroots0.20 wayland wayland-protocols libxkbcommon cairo pango librsvg \
       gdk-pixbuf2 pixman libdrm mesa libpulse polkit json-c libsecret \
       fontconfig ttf-dejavu zlib libsodium openssl sqlite curl \
-      sudo gnome-terminal
+      sudo gnome-terminal \
+      libdisplay-info libliftoff libseat systemd-libs
 
 ARG ZTOS_COMMIT=unknown
 COPY ztos /src/ztos
@@ -39,6 +40,32 @@ RUN set -eux; cd /src/ztos/ztmetro; \
     cat /usr/local/share/ztmetro.sha256; \
     ls /usr/local/bin | wc -l; \
     rm -rf /src
+
+# A missing shared library must fail the build, not reach the phone as a
+# desktop that does not start: the phone's app puts its own shared-memory
+# wlroots in front of the distro's, so this image has to satisfy that library's
+# dependencies too, not only the distro package's. libdisplay-info is exactly
+# how the first build of this image got through and then failed to start.
+RUN set -eux; \
+    missing=0; \
+    check() { \
+      if ! ldd "$1" > /tmp/ldd.out 2>&1; then echo "ldd could not read $1"; cat /tmp/ldd.out; missing=1; fi; \
+      if grep -q 'not found' /tmp/ldd.out; then echo "unresolved libraries in $1:"; grep 'not found' /tmp/ldd.out; missing=1; fi; \
+    }; \
+    for f in /usr/local/bin/ztmetro /usr/local/bin/ztapps /usr/local/bin/ztsettings; do check "$f"; done; \
+    for w in /usr/lib/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so.0 /usr/lib64/libwlroots-0.20.so; do \
+      if [ -e "$w" ]; then check "$w"; fi; \
+    done; \
+    for so in libdisplay-info.so.3 libliftoff.so.0 libseat.so.1 libudev.so.1 \
+              libvulkan.so.1 libgbm.so.1 libEGL.so.1 libGLESv2.so.2 libinput.so.10 \
+              libwayland-server.so.0 libwayland-client.so.0 libxkbcommon.so.0 \
+              libpixman-1.so.0 libdrm.so.2 libxcb.so.1; do \
+      if ! ldconfig -p | grep -q -- "$so"; then \
+        echo "MISSING $so: the shared-memory wlroots the phone injects needs it"; missing=1; \
+      fi; \
+    done; \
+    [ "$missing" = 0 ] || exit 1; \
+    echo "every shared library these programs need resolves in this image"
 
 COPY packaging/ztmetro/desktop packaging/ztmetro/desktop-fix-shm /usr/local/bin/
 # The rest of what ztOS installs, the way ztOS's own image builder lays it down
