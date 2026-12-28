@@ -1,0 +1,39 @@
+name: attach-artifact
+
+# Publish an image a build already produced, without rebuilding it. This
+# exists because uploading two gigabytes out of an agent's sandbox runs at
+# about 2 MB/s and GitHub's asset upload cannot resume, while a runner
+# uploads the same file in a couple of minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run that produced the artifact
+        required: true
+      artifact:
+        description: Artifact name
+        required: true
+      tag:
+        description: Release tag to attach it to
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: out
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attach it to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: out/*
