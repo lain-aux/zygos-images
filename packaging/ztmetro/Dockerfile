@@ -131,7 +131,10 @@ RUN set -eux; \
     cp -a /tmp/overlay-rootfs/. /; \
     rm -rf /tmp/overlay-os /tmp/overlay-rootfs; \
     chmod 0440 /etc/sudoers.d/* 2>/dev/null || true; \
-    if [ -f /etc/sudoers.d/99-ztos-alarm ]; then sed -i 's/^alarm /aux /' /etc/sudoers.d/99-ztos-alarm; fi; \
+    if [ -f /etc/sudoers.d/99-ztos-alarm ]; then \
+      grep -q '^aux ' /etc/sudoers.d/99-ztos-alarm || \
+        printf 'aux ALL=(ALL) NOPASSWD: ALL\n' >> /etc/sudoers.d/99-ztos-alarm; \
+    fi; \
     chmod 755 /usr/local/bin/desktop /usr/local/bin/desktop-fix-shm; \
     echo "$ZTOS_COMMIT" > /etc/ztos-commit; \
     useradd -m -s /bin/bash aux && echo 'aux:aux' | chpasswd; \
@@ -139,23 +142,37 @@ RUN set -eux; \
     ls -l /usr/local/share/fonts/segoe | head -4; \
     ls /etc/skel/.config/ztmetro
 
-# One deliberate change to ztOS's own skel config, and it is the wallpaper: ztOS
+# One deliberate change to ztOS's own config, and it is the wallpaper: ztOS
 # points Start and the lock screen at the Lumia photo set, which is a separate
 # media pack (os/wallpapers/make-wallpapers.py, from the OneDrive pack) that
 # this image cannot carry. It names the plain background in the image instead,
 # so the home is not black and nobody mistakes it for the Lumia set.
+#
+# EVERY account that can run the desktop gets it, not just the one this file
+# creates: the desktop runs as whichever real account the phone's app picks,
+# and that is `alarm` on this base image (uid 1000, home made by the tarball
+# before the skel existed). Writing it to aux alone left alarm on ztMETRO's
+# compiled-in default, which is the Lumia path, and every launch retried a
+# photo that is not here.
 RUN set -eux; \
-    for f in /etc/skel/.config/ztmetro/config /home/aux/.config/ztmetro/config; do \
-      mkdir -p "$(dirname "$f")"; \
+    for f in /etc/skel/.config/ztmetro/config /home/*/.config/ztmetro/config; do \
+      [ -d "$(dirname "$f")" ] || continue; \
       touch "$f"; \
       sed -i '/^[[:space:]]*\(start\|lock\)_wallpaper[[:space:]]*=/d' "$f"; \
       printf '%s\n' \
         'start_wallpaper = /usr/local/share/backgrounds/ztos/default.jpg' \
         'lock_wallpaper = /usr/local/share/backgrounds/ztos/default.jpg' >> "$f"; \
+      owner=$(stat -c %U "$(dirname "$(dirname "$f")")"); \
+      chown "$owner" "$f"; \
     done; \
-    cp -a /etc/skel/.config/ztmetro/tiles /home/aux/.config/ztmetro/tiles; \
-    chown -R aux:aux /home/aux/.config; \
-    cat /etc/skel/.config/ztmetro/config
+    for h in /home/*; do \
+      [ -d "$h/.config/ztmetro" ] || continue; \
+      [ -f "$h/.config/ztmetro/tiles" ] || cp -a /etc/skel/.config/ztmetro/tiles "$h/.config/ztmetro/tiles"; \
+      chown -R "$(stat -c %U "$h")" "$h/.config"; \
+    done; \
+    for f in /etc/skel/.config/ztmetro/config /home/*/.config/ztmetro/config; do \
+      echo "== $f"; grep -i wallpaper "$f" || true; \
+    done
 
 # sudo: the binary is already installed above; the rule comes next, at 0440, and
 # is validated before the build is allowed to continue. The container user has
