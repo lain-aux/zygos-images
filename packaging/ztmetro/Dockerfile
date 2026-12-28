@@ -23,7 +23,19 @@ RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
       gdk-pixbuf2 pixman libdrm mesa libpulse polkit json-c libsecret \
       fontconfig ttf-dejavu zlib libsodium openssl sqlite curl \
       sudo gnome-terminal \
-      libdisplay-info libliftoff seatd systemd-libs
+      libdisplay-info libliftoff seatd systemd-libs \
+      alsa-utils alsa-ucm-conf base-devel bluez bluez-utils brightnessctl cava \
+      gcr gcr-4 gnome-keyring greetd gst-libav gst-plugin-pipewire \
+      gst-plugins-bad gst-plugins-base gst-plugins-good iw mpv networkmanager \
+      nodejs noto-fonts noto-fonts-emoji npm pipewire pipewire-alsa \
+      pipewire-pulse playerctl pyside6 python python-cryptography python-dbus \
+      python-gobject qt6-svg rtkit unzip wireplumber wl-clipboard \
+      wpa_supplicant wpewebkit xdg-user-dirs yt-dlp
+# That second block is ztOS's own os/packages/common, minus four things that
+# exist only to run Android apps (waydroid, lxc, python-gbinder, dnsmasq) and
+# minus the per-device lists, which are kernel, boot firmware and x86 media
+# drivers. alsa-ucm-conf, bluez and bluez-utils come from the phone lists and
+# are here because audio routing and bluetooth need them.
 
 ARG ZTOS_COMMIT=unknown
 COPY ztos /src/ztos
@@ -34,11 +46,39 @@ COPY ztos /src/ztos
 RUN set -eux; cd /src/ztos/ztmetro; \
     make -j"$(nproc)" all; \
     make install; \
+    if pkg-config --exists wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-headless-2.0; then \
+      make install-browser; \
+      echo "browser: superscan installed"; \
+    else \
+      echo "browser: WPE's pkg-config modules are not here, so superscan is not in this image"; \
+    fi; \
     cd /; \
     sha256sum usr/local/bin/ztmetro usr/local/bin/ztapps usr/local/bin/ztsettings \
       > /usr/local/share/ztmetro.sha256; \
     cat /usr/local/share/ztmetro.sha256; \
-    ls /usr/local/bin | wc -l; \
+    ls /usr/local/bin | wc -l
+
+# ztOS's own system apps, built the way its installer builds them
+# (installer/ztos_installer/build.py: build_apps) and laid down where ztapps
+# reads them: one self-contained executable per app in /usr/local/lib/ztos/apps,
+# a .desktop in /usr/local/share/applications and an icon in hicolor. Welcome
+# and Updates are the two the skel's Start tiles point at; Music is the one the
+# app list carries. python3 (above) is what the apps' launcher execs.
+RUN set -eux; cd /src/ztos; \
+    for p in os/apps/welcome os/apps/updates apps/music; do \
+      python3 sdk/bin/ztos-sdk build -C "$p" --target aarch64; \
+    done; \
+    install -d /usr/local/lib/ztos/apps \
+      /usr/local/share/applications \
+      /usr/local/share/icons/hicolor/scalable/apps; \
+    for pair in os/apps/welcome:os.ztos.welcome:Welcome os/apps/updates:os.ztos.updates:Updates apps/music:com.zerone.music:Music; do \
+      dir=${pair%%:*}; rest=${pair#*:}; id=${rest%%:*}; name=${rest#*:}; \
+      install -m755 "$dir/dist/$id" "/usr/local/lib/ztos/apps/$id"; \
+      install -m644 "$dir/icon.svg" "/usr/local/share/icons/hicolor/scalable/apps/$id.svg"; \
+      printf '[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nExec=/usr/local/lib/ztos/apps/%s\nIcon=/usr/local/share/icons/hicolor/scalable/apps/%s.svg\nTerminal=false\nStartupWMClass=ztos.%s\nCategories=System;\n' \
+        "$name" "$name" "$id" "$id" "$id" > "/usr/local/share/applications/$id.desktop"; \
+    done; \
+    ls -l /usr/local/lib/ztos/apps /usr/local/share/applications; \
     rm -rf /src
 
 # The phone's app puts its own shared-memory wlroots in front of the distro's

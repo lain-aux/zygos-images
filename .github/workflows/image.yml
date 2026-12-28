@@ -454,7 +454,13 @@ jobs:
             usr/local/bin/ztapps usr/local/bin/ztsettings etc/ztos-commit \
             etc/skel/.config/ztmetro/config etc/skel/.config/ztmetro/tiles \
             usr/local/share/backgrounds/ztos/default.jpg \
-            etc/sudoers.d/10-ztos-nopasswd usr/local/share/fonts/segoe/seguisym.ttf
+            etc/sudoers.d/10-ztos-nopasswd usr/local/share/fonts/segoe/seguisym.ttf \
+            usr/local/lib/ztos/apps/os.ztos.welcome usr/local/lib/ztos/apps/os.ztos.updates \
+            usr/local/lib/ztos/apps/com.zerone.music \
+            usr/local/share/applications/os.ztos.welcome.desktop \
+            usr/local/share/applications/os.ztos.updates.desktop \
+            usr/local/share/applications/com.zerone.music.desktop \
+            usr/bin/python3
           ( cd verify && sha256sum -c usr/local/share/ztmetro.sha256 )
           test "$(cat verify/etc/ztos-commit)" = "$ZTOS_COMMIT" \
             || { echo "the image is not the ztOS commit we built"; exit 1; }
@@ -465,6 +471,16 @@ jobs:
             test -x "verify/usr/local/bin/$b" || { echo "$b is not in the image"; exit 1; }
             od -An -tx1 -j18 -N2 "verify/usr/local/bin/$b" | tr -d ' \n' | grep -qx 'b700' \
               || { echo "$b is not aarch64"; exit 1; }
+          done
+          # ztOS's own system apps: the launcher execs python3, so both have to
+          # be here for a tile to open anything.
+          test -x verify/usr/bin/python3 || { echo "python3 is not in the image"; exit 1; }
+          for a in os.ztos.welcome os.ztos.updates com.zerone.music; do
+            test -x "verify/usr/local/lib/ztos/apps/$a" || { echo "$a is not in the image"; exit 1; }
+            od -An -tx1 -j18 -N2 "verify/usr/local/lib/ztos/apps/$a" | tr -d ' \n' | grep -qx 'b700' \
+              || { echo "$a is not aarch64"; exit 1; }
+            grep -q "^Exec=/usr/local/lib/ztos/apps/$a$" "verify/usr/local/share/applications/$a.desktop" \
+              || { echo "$a.desktop does not exec the app"; exit 1; }
           done
           strings -a verify/usr/local/bin/ztsettings | grep -q 'ztsettings' \
             || { echo "ztsettings is not ztsettings"; exit 1; }
