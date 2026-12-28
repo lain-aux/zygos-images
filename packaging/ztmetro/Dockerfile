@@ -39,7 +39,34 @@ RUN pacman -S --noconfirm --needed gcc make pkgconf git binutils shadow \
 
 ARG ZTOS_COMMIT=unknown
 COPY ztos /src/ztos
-# ztOS's own build and its own install target, unmodified: every program the
+
+# The one change to the pinned tree: the zmc toolkit draws through wl_shm when
+# the compositor offers no buffer path EGL can import. This phone's compositor
+# is shared-memory only by design, so without it every app built on the toolkit
+# (fourteen of them) blocks inside EGL's first roundtrip and the shell shows
+# "Loading..." for ever. The patch is checked to have applied.
+COPY packaging/ztos-patches /tmp/ztos-patches
+RUN set -eux; cd /src/ztos; \
+    for p in /tmp/ztos-patches/*.patch; do git apply --verbose "$p"; done; \
+    grep -c gpu_import_advertised ztmetro/core/zrnmetrocore.c; \
+    rm -rf /tmp/ztos-patches
+
+# ztOSIAL before the shell, because the shell links it when pkg-config finds
+# it (ztmetro/Makefile: IAL_FLAGS). That changes the shell's own code path —
+# it takes the IAL backlight and hardware routes instead of its "none"
+# fallback — which is why it is a deliberate line here and not a package
+# that happened to be installed. In this container the generic backend finds
+# almost no /sys nodes and reports each interface as not supported, which is
+# the honest answer and what the OSIAL page then shows.
+RUN set -eux; cd /src/ztos/ial; \
+    make -j"$(nproc)"; \
+    make install PREFIX=/usr; \
+    sed -i 's/"version": "[^"]*"/"version": "0.2.3-ztos"/' /usr/share/ztos/gsi.json; \
+    ldconfig; \
+    systemctl enable ztos-iald.service; \
+    ls -l /usr/bin/ztos-ial /usr/bin/ztos-iald /usr/lib/libztos-ial.so /usr/share/ztos/gsi.json
+
+# ztOS's own build and its own install target: every program the
 # session ships (the shell, ztapps, ztsettings, ztfiles, ztdevices, the store,
 # the phone apps, the daemons), their .desktop files, their icons, their systemd
 # units and their docs. Nothing is chosen by hand here.
