@@ -445,6 +445,16 @@ jobs:
           df -h /
           ls -l out
 
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: image-ztmetro
+          # Build byproducts, not deliverables: the release carries the images.
+          # They used to pile up until the repository hit its artifact quota
+          # and every upload failed, which is what stopped the last release.
+          retention-days: 1
+          path: out/${{ env.IMAGE_ZTMETRO }}
+
       - name: Prove the image carries the shell we built
         run: |
           set -eux
@@ -476,8 +486,11 @@ jobs:
           done
           # ztOS's own system apps: the launcher execs python3, so both have to
           # be here for a tile to open anything.
-          test -x verify/usr/bin/python3 && test -x verify/usr/bin/python3.* \
+          ls -l verify/usr/bin/python3*
+          test -x verify/usr/bin/python3 \
             || { echo "python3 is not in the image"; exit 1; }
+          test -x "$(readlink -f verify/usr/bin/python3)" \
+            || { echo "python3's target is not in the image"; exit 1; }
           for a in os.ztos.welcome os.ztos.updates com.zerone.music; do
             test -x "verify/usr/local/lib/ztos/apps/$a" || { echo "$a is not in the image"; exit 1; }
             od -An -tx1 -j18 -N2 "verify/usr/local/lib/ztos/apps/$a" | tr -d ' \n' | grep -qx 'b700' \
@@ -518,15 +531,6 @@ jobs:
         with:
           files: out/${{ env.IMAGE_ZTMETRO }}
 
-      - uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: image-ztmetro
-          # Build byproducts, not deliverables: the release carries the images.
-          # They used to pile up until the repository hit its artifact quota
-          # and every upload failed, which is what stopped the last release.
-          retention-days: 1
-          path: out/${{ env.IMAGE_ZTMETRO }}
 
   # The images attach themselves to the release, so a release no longer
   # depends on artifact storage - that ran out and blocked every release.
