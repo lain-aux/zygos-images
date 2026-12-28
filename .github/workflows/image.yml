@@ -449,7 +449,9 @@ jobs:
         run: |
           set -eux
           rm -rf verify && mkdir verify
-          tar -xJf "out/$IMAGE_ZTMETRO" -C verify \
+          # python3 is a symlink to python3.x in Arch: extract both, or the
+          # symlink dangles and the check below reads it as missing.
+          tar -xJf "out/$IMAGE_ZTMETRO" -C verify --wildcards \
             usr/local/share/ztmetro.sha256 usr/local/bin/desktop usr/local/bin/ztmetro \
             usr/local/bin/ztapps usr/local/bin/ztsettings etc/ztos-commit \
             etc/skel/.config/ztmetro/config etc/skel/.config/ztmetro/tiles \
@@ -460,7 +462,7 @@ jobs:
             usr/local/share/applications/os.ztos.welcome.desktop \
             usr/local/share/applications/os.ztos.updates.desktop \
             usr/local/share/applications/com.zerone.music.desktop \
-            usr/bin/python3
+            'usr/bin/python3*'
           ( cd verify && sha256sum -c usr/local/share/ztmetro.sha256 )
           test "$(cat verify/etc/ztos-commit)" = "$ZTOS_COMMIT" \
             || { echo "the image is not the ztOS commit we built"; exit 1; }
@@ -474,7 +476,8 @@ jobs:
           done
           # ztOS's own system apps: the launcher execs python3, so both have to
           # be here for a tile to open anything.
-          test -x verify/usr/bin/python3 || { echo "python3 is not in the image"; exit 1; }
+          test -x verify/usr/bin/python3 && test -x verify/usr/bin/python3.* \
+            || { echo "python3 is not in the image"; exit 1; }
           for a in os.ztos.welcome os.ztos.updates com.zerone.music; do
             test -x "verify/usr/local/lib/ztos/apps/$a" || { echo "$a is not in the image"; exit 1; }
             od -An -tx1 -j18 -N2 "verify/usr/local/lib/ztos/apps/$a" | tr -d ' \n' | grep -qx 'b700' \
